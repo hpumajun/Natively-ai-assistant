@@ -372,26 +372,7 @@ export class CredentialsManager {
     }
 
     public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper' {
-        const provider = this.credentials.sttProvider || 'none';
-        // Self-heal: if provider is 'none' but a Natively key exists, the user is in a
-        // broken state (key cleared then re-entered via a path that skipped auto-promote,
-        // or credentials restored from backup). Silently restore to 'natively' so STT works.
-        if (provider === 'none' && this.credentials.nativelyApiKey) {
-            // The in-memory heal is safe and useful even when the store is
-            // degraded (STT works this session), so it is NOT gated. Only the
-            // PERSIST is skipped — writing would either be refused anyway or,
-            // worse, log a success the disk never saw. Deliberately not routed
-            // through refuseWriteWhileDegraded(): this is a derived value, not
-            // a user edit, so there is nothing to report and nothing lost.
-            this.credentials.sttProvider = 'natively';
-            if (this.keyringUnreadable) {
-                console.log('[CredentialsManager] Self-healed sttProvider in memory only (credential store is degraded)');
-            } else {
-                this.saveCredentials();
-                console.log('[CredentialsManager] Self-healed sttProvider: none→natively (Natively key present)');
-            }
-            return 'natively';
-        }
+        const provider = this.credentials.sttProvider || 'local-whisper';
         return provider;
     }
 
@@ -451,11 +432,7 @@ export class CredentialsManager {
         return this.credentials.aiResponseLanguage || 'auto';
     }
     public getDefaultModel(): string {
-        // Default to Flash-Lite: ~0.65s first-token vs ~2.3s for full Flash on
-        // the same prompt (measured), and faster output streaming — the
-        // Cluely-class interactive latency target. Full Flash / Pro remain
-        // user-selectable for harder problems.
-        return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
+        return this.credentials.defaultModel || 'deepseek-v4-flash';
     }
 
     public getNativelyApiKey(): string | undefined {
@@ -843,40 +820,8 @@ export class CredentialsManager {
         const trimmed = key.trim();
         this.credentials.nativelyApiKey = trimmed || undefined;
 
-        if (trimmed) {
-            // Auto-promote natively to default model unless user already chose a non-Gemini/Groq model
-            const current = this.credentials.defaultModel || '';
-            const isAutoDefault = !current
-                || current.startsWith('gemini-')
-                || current.startsWith('llama-')
-                || current.startsWith('mixtral-')
-                || current.startsWith('gemma-')
-                || current === 'gemini'
-                || current === 'llama';
-            if (isAutoDefault) {
-                this.credentials.defaultModel = 'natively';
-                console.log('[CredentialsManager] Auto-set default model to natively');
-            }
-
-            // Auto-promote natively STT if still on 'none' or the default Google STT
-            if (!this.credentials.sttProvider || this.credentials.sttProvider === 'none' || this.credentials.sttProvider === 'google') {
-                this.credentials.sttProvider = 'natively';
-                console.log('[CredentialsManager] Auto-set STT provider to natively');
-            }
-        } else {
-            // Key cleared — revert natively-auto-set defaults back to safe fallbacks
-            if (this.credentials.defaultModel === 'natively') {
-                this.credentials.defaultModel = 'gemini-3.1-flash-lite';
-                console.log('[CredentialsManager] Natively key cleared — reset default model to Gemini Flash-Lite');
-            }
-            if (this.credentials.sttProvider === 'natively') {
-                this.credentials.sttProvider = 'none';
-                console.log('[CredentialsManager] Natively key cleared — reset STT provider to none');
-            }
-        }
-
         this.saveCredentials();
-        console.log('[CredentialsManager] Natively API Key updated');
+        console.log('[CredentialsManager] Natively API Key updated without changing lite defaults');
     }
 
     public getPreferredModel(provider: PreferredModelProvider): string | undefined {

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore }
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ToastProvider, ToastViewport } from "./components/ui/toast"
 import NativelyInterface from "./components/NativelyInterface"
-import HindsightStatusBanner from "./components/HindsightStatusBanner"
 import SettingsPopup from "./components/SettingsPopup" // Keeping for legacy/specific window support if needed
 import Launcher from "./components/Launcher"
 import ModelSelectorWindow from "./components/ModelSelectorWindow"
@@ -10,12 +9,7 @@ import { OverlayPillWindow, OverlayToggleWindow } from "./components/OverlayAuxW
 import SettingsOverlay from "./components/SettingsOverlay"
 import StartupSequence from "./components/StartupSequence"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
-import UpdateBanner from "./components/UpdateBanner"
-import { NativelyQuotaBanner } from "./components/NativelyQuotaBanner"
-import { FreeTrialBanner }      from "./components/trial/FreeTrialBanner"
-import { FreeTrialModal }       from "./components/trial/FreeTrialModal"
-import { OrchestratorProvider, OrchestratedToasterHost, setUserState as setOrchestratorUserState, emitOrchestratorEvent } from "./components/onboarding/OrchestratedToasterHost"
-import ReviewPromptHost from "./components/ReviewPromptHost"
+import { setUserState as setOrchestratorUserState, emitOrchestratorEvent } from "./components/onboarding/OrchestratedToasterHost"
 // NOTE: explicit `.ts` extension is load-bearing. Vite's default resolver
 // tries `.mjs` before `.ts` (see DEFAULT_EXTENSIONS in vite/dist/node/constants.js),
 // and this directory also has an `orchestrator.mjs` companion (kept for
@@ -34,20 +28,8 @@ import { clampOverlayOpacity, OVERLAY_OPACITY_DEFAULT, getDefaultOverlayOpacity 
 import { getMeetingInterfaceTheme, type MeetingInterfaceTheme } from './lib/meetingInterfaceTheme'
 import { isMac } from "./utils/platformUtils"
 import { trackAppOpen } from "./lib/toasterGating"
-import {
-  JDAwarenessToaster,
-  ProfileFeatureToaster,
-  PremiumPromoToaster,
-  RemoteCampaignToaster,
-  PremiumUpgradeModal,
-  NativelyApiPromoToaster,
-  MaxUltraUpgradeToaster,
-  useAdCampaigns
-} from './premium'
 import { analytics } from "./lib/analytics/analytics.service"
 import { ErrorBoundary } from "./components/ErrorBoundary"
-import ModesSettings from "./components/settings/ModesSettings"
-import { ProfileIntelligenceSettings } from "./components/ProfileIntelligenceSettings"
 
 
 // DEV-ONLY: should the launcher mount an uncontrolled ReviewPromptHost?
@@ -78,21 +60,6 @@ const queryClient = new QueryClient()
 const CropperWindow = React.lazy(() => import('./components/Cropper'))
 
 type LauncherIsolation = 'onboarding' | 'global-surfaces' | 'permissions-toaster' | 'no-modals' | null
-type ManagerPanel = 'modes' | 'profile' | null
-
-type ManagerPanelDirection = 'forward' | 'backward'
-
-const MANAGER_EASE = [0.22, 0.61, 0.36, 1] as const
-const MANAGER_SHELL_EASE = [0.16, 1, 0.3, 1] as const
-const MANAGER_OPEN_EASE = [0.16, 1, 0.3, 1] as const
-const MANAGER_CLOSE_EASE = [0.3, 0.9, 0.2, 1] as const
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-  )).filter((element) => !element.hasAttribute('inert') && element.offsetParent !== null)
-}
-
 // The Electron main process only appends `isolate` during an explicit dev-mode
 // native-OOM run. Keeping this query-driven and default-off makes it impossible
 // for packaged launcher sessions to lose product surfaces accidentally.
@@ -187,90 +154,13 @@ const App: React.FC = () => {
   // Triggers `false → true` 3s after `showStartup` flips false; tracked via
   // a single boolean so the IPC subscription + motion entrance don't fire
   // during the startup animation or while the main UI is still settling.
-  const [showHindsightBanner, setShowHindsightBanner] = useState(false);
-  useEffect(() => {
-    if (showStartup) return; // never schedule while startup is up
-    const t = setTimeout(() => setShowHindsightBanner(true), 3000);
-    return () => clearTimeout(t);
-  }, [showStartup]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
-  const [activeManagerPanel, setActiveManagerPanel] = useState<ManagerPanel>(null);
-  const [managerPanelDirection, setManagerPanelDirection] = useState<ManagerPanelDirection>('forward');
-  const managerDialogRef = useRef<HTMLDivElement>(null);
-  const managerOpenerRef = useRef<HTMLElement | null>(null);
-  const reduceManagerMotion = useReducedMotion() ?? false;
-
-  const rememberManagerOpener = useCallback(() => {
-    const activeElement = document.activeElement;
-    managerOpenerRef.current = activeElement instanceof HTMLElement ? activeElement : null;
-  }, []);
-
-  const closeManagerPanel = useCallback(() => {
-    setActiveManagerPanel(null);
-  }, []);
 
   const openSettingsExclusive = useCallback((tab: string = 'general') => {
-    // Settings replaces the manager rather than closing back to its launcher trigger.
-    managerOpenerRef.current = null;
-    setActiveManagerPanel(null);
     setSettingsInitialTab(tab);
     setIsSettingsOpen(true);
   }, []);
-
-  const openProfileExclusive = useCallback(() => {
-    if (!activeManagerPanel) rememberManagerOpener();
-    if (activeManagerPanel === 'modes') setManagerPanelDirection('forward');
-    setIsSettingsOpen(false);
-    setActiveManagerPanel('profile');
-  }, [activeManagerPanel, rememberManagerOpener]);
-
-  const openModesExclusive = useCallback(() => {
-    if (!activeManagerPanel) rememberManagerOpener();
-    if (activeManagerPanel === 'profile') setManagerPanelDirection('backward');
-    setIsSettingsOpen(false);
-    setActiveManagerPanel('modes');
-  }, [activeManagerPanel, rememberManagerOpener]);
-
-  useEffect(() => {
-    if (!activeManagerPanel) {
-      const opener = managerOpenerRef.current;
-      if (opener?.isConnected) opener.focus();
-      return;
-    }
-    const frame = requestAnimationFrame(() => managerDialogRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [activeManagerPanel]);
-
-  useEffect(() => {
-    if (!activeManagerPanel) return;
-    const dialog = managerDialogRef.current;
-    if (!dialog) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
-      const focusable = getFocusableElements(dialog);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (document.activeElement === dialog) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    dialog.addEventListener('keydown', onKeyDown);
-    return () => dialog.removeEventListener('keydown', onKeyDown);
-  }, [activeManagerPanel]);
-  const [showPremiumModal, setShowPremiumModal] = useState(false);
   const [isPremiumActive, setIsPremiumActive] = useState(false);
   const [hasLoadedLicense, setHasLoadedLicense] = useState(false);
   const [planDetails, setPlanDetails] = useState<{ isPremium: boolean; plan?: string; provider?: string }>({ isPremium: false });
@@ -319,40 +209,6 @@ const App: React.FC = () => {
   } | null>(null);
   const [showTrialExpiredModal, setShowTrialExpiredModal] = useState(false);
 
-  const isManagerOpen = activeManagerPanel !== null;
-  const managerBackdropVariants = {
-    initial: { opacity: 0 },
-    animate: reduceManagerMotion
-      ? { opacity: 1, transition: { duration: 0 } }
-      : { opacity: 1, transition: { duration: 0.34, ease: MANAGER_EASE } },
-    exit: reduceManagerMotion
-      ? { opacity: 0, transition: { duration: 0 } }
-      : { opacity: 0, transition: { duration: 0.18, ease: MANAGER_EASE } },
-  };
-  const managerCardTransition = reduceManagerMotion
-    ? { duration: 0 }
-    : { type: 'spring' as const, stiffness: 260, damping: 28, mass: 1 };
-  const managerCardVariants = {
-    initial: reduceManagerMotion
-      ? { opacity: 0 }
-      : { opacity: 0, scale: 0.92, y: 28 },
-    animate: reduceManagerMotion
-      ? { opacity: 1, transition: { duration: 0 } }
-      : { opacity: 1, scale: 1, y: 0, transition: managerCardTransition },
-    exit: reduceManagerMotion
-      ? { opacity: 0, transition: { duration: 0 } }
-      : { opacity: 0, scale: 0.96, y: 12, transition: { duration: 0.16, ease: MANAGER_EASE } },
-  };
-  const managerContentVariants = {
-    initial: reduceManagerMotion ? { opacity: 0 } : { opacity: 0, x: 10 },
-    animate: reduceManagerMotion
-      ? { opacity: 1, transition: { duration: 0 } }
-      : { opacity: 1, x: 0, transition: { duration: 0.32, ease: MANAGER_EASE } },
-    exit: reduceManagerMotion
-      ? { opacity: 0, transition: { duration: 0 } }
-      : { opacity: 0, x: -6, transition: { duration: 0.14, ease: MANAGER_EASE } },
-  };
-  const isAppReady = !isSettingsWindow && !isOverlayWindow && !isModelSelectorWindow && !showStartup && !isSettingsOpen && !isManagerOpen && isLauncherMainView;
 
   // Gate useAdCampaigns behind orchestrator eligibility. Ads only self-schedule
   // when (a) the orchestrator is ready (no other toaster active) and (b) the
@@ -375,17 +231,6 @@ const App: React.FC = () => {
   const orchestratorAllowsAds = orchState
     ? orchState.activeToasterId === null
     : false;
-
-  const { activeAd, dismissAd } = useAdCampaigns(
-    planDetails,
-    hasProfile,
-    isAppReady,
-    appStartTime,
-    lastMeetingEndTime,
-    isProcessingMeeting,
-    hasNativelyApi,
-    orchestratorAllowsAds
-  );
 
   // Start the onboarding orchestrator (launcher window only). Stages are
   // registered lazily; the drain loop only runs while foreground + homepage
@@ -448,26 +293,13 @@ const App: React.FC = () => {
   // toasters never appear over the user's settings interaction.
   useEffect(() => {
     if (!isLauncherWindow && !isDefault) return;
-    if (isSettingsOpen || isManagerOpen) {
+    if (isSettingsOpen) {
       emitOrchestratorEvent({ type: 'launcher:unmounted' });
     } else {
       emitOrchestratorEvent({ type: 'launcher:mounted' });
     }
-  }, [isSettingsOpen, isManagerOpen, isLauncherWindow, isDefault]);
+  }, [isSettingsOpen, isLauncherWindow, isDefault]);
 
-  // Settings keeps priority; the shared manager owns a single Escape path for
-  // both Modes and Profile Intelligence.
-  useEffect(() => {
-    if (!isSettingsOpen && !isManagerOpen) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      if (isSettingsOpen) { setIsSettingsOpen(false); return; }
-      closeManagerPanel();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isSettingsOpen, isManagerOpen, closeManagerPanel]);
 
 
 
@@ -920,7 +752,6 @@ const App: React.FC = () => {
       </ErrorBoundary>
     );
   }
-
   if (isModelSelectorWindow) {
     return (
       <ErrorBoundary context="ModelSelector">
@@ -952,7 +783,6 @@ const App: React.FC = () => {
                   transition: 'background-color 75ms ease, border-color 75ms ease, box-shadow 75ms ease'
                 } as React.CSSProperties}
               >
-                <HindsightStatusBanner />
                 <NativelyInterface
                   onEndMeeting={handleEndMeeting}
                   overlayOpacity={overlayOpacity}
@@ -979,11 +809,6 @@ const App: React.FC = () => {
           with #launcher-container, instead of leaving whichever one happens
           to be visible (update/quota/trial banners, onboarding toasts, ad
           promos) painted opaque on top of the "transparent" preview. */}
-      {!isolateGlobalSurfaces && showHindsightBanner && (
-        <div data-opacity-preview-surface="">
-          <HindsightStatusBanner variant="floating-card" />
-        </div>
-      )}
       <AnimatePresence>
         {showStartup ? (
           <motion.div
@@ -1012,8 +837,6 @@ const App: React.FC = () => {
                   <Launcher
                     onStartMeeting={handleStartMeeting}
                     onOpenSettings={(tab = 'general') => openSettingsExclusive(tab)}
-                    onOpenProfile={() => openProfileExclusive()}
-                    onOpenModes={() => openModesExclusive()}
                     onPageChange={setIsLauncherMainView}
                     ollamaPullStatus={ollamaPullStatus}
                     ollamaPullPercent={ollamaPullPercent}
@@ -1026,68 +849,7 @@ const App: React.FC = () => {
                     setIsSettingsOpen(false);
                   }}
                   initialTab={settingsInitialTab}
-                  initialIsPremium={hasLoadedLicense ? isPremiumActive : null}
-                  initialHasNativelyKey={hasNativelyApi}
                 />
-                <AnimatePresence>
-                  {activeManagerPanel && (
-                    <motion.div
-                      key="manager-panel"
-                      variants={managerBackdropVariants}
-                      initial="initial"
-                      animate="animate"
-                      exit="exit"
-                      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-                      onClick={(event) => {
-                        if (event.target !== event.currentTarget) return;
-                        closeManagerPanel();
-                      }}
-                    >
-                      <motion.div
-                        ref={managerDialogRef}
-                        data-testid="manager-panel-host"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-label={activeManagerPanel === 'modes' ? 'Modes Manager' : 'Profile Intelligence'}
-                        tabIndex={-1}
-                        variants={managerCardVariants}
-                        onClick={(event) => event.stopPropagation()}
-                        style={{
-                          willChange: 'transform, opacity',
-                          transformOrigin: 'center',
-                        }}
-                        className="manager-panel-shell w-[820px] h-[600px] max-w-[95vw] max-h-[90vh] rounded-2xl overflow-hidden border border-border-muted bg-bg-elevated"
-                      >
-                        <AnimatePresence mode="wait" initial={false}>
-                        <motion.div
-                          key={activeManagerPanel}
-                          data-testid={`manager-panel-${activeManagerPanel}`}
-                          variants={managerContentVariants}
-                          initial="initial"
-                          animate="animate"
-                          exit="exit"
-                          className="h-full w-full"
-                        >
-                          {activeManagerPanel === 'modes' ? (
-                            <ModesSettings
-                              onClose={closeManagerPanel}
-                              isPremium={isPremiumActive}
-                              isLoaded={hasLoadedLicense}
-                              isTrialActive={!!activeTrial}
-                              onOpenNativelyAPI={() => openSettingsExclusive('plans')}
-                            />
-                          ) : (
-                            <ProfileIntelligenceSettings
-                              onClose={closeManagerPanel}
-                              onOpenNativelyAPI={() => openSettingsExclusive('plans')}
-                            />
-                          )}
-                        </motion.div>
-                        </AnimatePresence>
-                      </motion.div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
                 <ToastViewport />
               </ToastProvider>
             </QueryClientProvider>
@@ -1171,118 +933,6 @@ const App: React.FC = () => {
       </AnimatePresence>
 
       <div data-opacity-preview-surface="">
-        {!isolateGlobalSurfaces && <UpdateBanner />}
-        {!isolateGlobalSurfaces && <NativelyQuotaBanner />}
-
-        {/* Orchestrated onboarding toasters (single-slot, controlled by OnboardingOrchestrator) */}
-        {!isolateOnboarding && (
-          <OrchestratorProvider>
-            <OrchestratedToasterHost />
-          </OrchestratorProvider>
-        )}
-
-        {/* DEV-ONLY: direct ReviewPromptHost mount for iterating on the modal UX.
-            Gated on import.meta.env.DEV plus the same opt-in flags the host
-            already respects (?review=force, window.__reviewForceShow). When
-            active, this bypasses the orchestrator entirely so the persisted
-            onboarding ledger is not modified. */}
-        {!isolateGlobalSurfaces && shouldMountDevReviewHost() && <ReviewPromptHost />}
-
-        {/* Free trial countdown banner — only in launcher window while trial is active */}
-        {!isolateGlobalSurfaces && (isLauncherWindow || isDefault) && activeTrial && (
-          <FreeTrialBanner
-            expiresAt={activeTrial.expiresAt}
-            usage={activeTrial.usage}
-            onUpgrade={() => openSettingsExclusive('plans')}
-          />
-        )}
-
-        {/* Post-trial upgrade modal — shown when trial expires */}
-        {!isolateModals && (isLauncherWindow || isDefault) && showTrialExpiredModal && (
-          <FreeTrialModal
-            usage={activeTrial?.usage ?? { ai: 0, stt_seconds: 0, search: 0 }}
-            onByok={async () => {
-              await window.electronAPI?.endTrialByok?.();
-            }}
-            onStandard={async () => {
-              // Wipe resume + JD (orchestrator caches + SQLite) before checkout opens
-              await window.electronAPI?.wipeTrialProfileData?.().catch(() => {});
-              // Revert active mode to none — Standard plan has no modes access
-              await window.electronAPI?.modesSetActive?.(null).catch(() => {});
-            }}
-            onDone={() => {
-              setShowTrialExpiredModal(false);
-              setActiveTrial(null);
-            }}
-          />
-        )}
-
-        {/* Ad toasters */}
-        {!isolateModals && isLauncherMainView && !isSettingsOpen && (
-          <NativelyApiPromoToaster
-            isOpen={activeAd === 'natively_api'}
-            onDismiss={() => dismissAd('natively_api')}
-            onOpenSettings={(tab: string) => openSettingsExclusive(tab)}
-          />
-        )}
-        {!isolateModals && isLauncherMainView && (
-          <>
-            <ProfileFeatureToaster
-              isOpen={activeAd === 'profile'}
-              onDismiss={dismissAd}
-              onSetupProfile={() => openProfileExclusive()}
-            />
-            <JDAwarenessToaster
-              isOpen={activeAd === 'jd'}
-              onDismiss={dismissAd}
-              onSetupJD={() => openProfileExclusive()}
-            />
-            <PremiumPromoToaster
-              isOpen={activeAd === 'promo'}
-              onDismiss={dismissAd}
-              onUpgrade={() => {
-                setShowPremiumModal(true);
-              }}
-            />
-            <MaxUltraUpgradeToaster
-              isOpen={activeAd === 'max_ultra_upgrade'}
-              onDismiss={dismissAd}
-              onUpgrade={() => {
-                setShowPremiumModal(true);
-              }}
-            />
-
-            {/* Remote Campaigns Render Logic (Commented out)
-            <RemoteCampaignToaster
-              isOpen={typeof activeAd === 'object' && activeAd !== null}
-              campaign={typeof activeAd === 'object' && activeAd !== null ? activeAd : undefined as any}
-              onDismiss={dismissAd}
-            />
-            */}
-          </>
-        )}
-
-        {!isolateModals && <PremiumUpgradeModal
-          isOpen={showPremiumModal}
-          onClose={() => setShowPremiumModal(false)}
-          isPremium={isPremiumActive}
-          onActivated={() => {
-            setIsPremiumActive(true);
-            // Refresh full plan details after activation so ad targeting reflects the new plan
-            window.electronAPI?.licenseGetDetails?.()
-              .then(d => setPlanDetails(d ?? { isPremium: true }))
-              .catch(() => setPlanDetails({ isPremium: true }));
-            setShowPremiumModal(false);
-            // If user activated during post-trial modal, close it — they have a plan now
-            setShowTrialExpiredModal(false);
-            setActiveTrial(null);
-            // After activation, open settings to Profile Intelligence
-            setTimeout(() => {
-              openProfileExclusive();
-            }, 300);
-          }}
-          onDeactivated={() => { setIsPremiumActive(false); setPlanDetails({ isPremium: false }); }}
-        />}
       </div>
     </div>
     </ErrorBoundary>

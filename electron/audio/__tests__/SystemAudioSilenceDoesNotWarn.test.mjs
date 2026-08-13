@@ -82,7 +82,7 @@ test('sustained zero-valued system-output chunks do not emit a permission failur
   );
   assert.doesNotMatch(
     wireSystemBody,
-    /formatPermissionMessage\(\s*['"]mac-screen-recording-revoked-rebuild['"]\s*\)/,
+    /formatPermissionMessage\(\s*['"]system-zero-fill['"]\s*\)/,
     'BUG: amplitude silence alone must not show the macOS Screen Recording revoked/rebuild warning.',
   );
 });

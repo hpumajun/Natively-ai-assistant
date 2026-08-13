@@ -5256,14 +5256,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('quit-and-install-update', async () => {
-    try {
-      console.log('[IPC] Quit and install update requested');
-      await appState.quitAndInstallUpdate();
-      return { success: true };
-    } catch (err: any) {
-      console.error('[IPC] quit-and-install-update failed:', err);
-      return { success: false, error: err.message };
-    }
+    return { success: false, error: 'updates_disabled' };
   });
 
   safeHandle('delete-meeting', async (_, id: string) => {
@@ -5271,37 +5264,18 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('check-for-updates', async () => {
-    try {
-      console.log('[IPC] Manual update check requested');
-      await appState.checkForUpdates();
-      return { success: true };
-    } catch (err: any) {
-      console.error('[IPC] check-for-updates failed:', err);
-      return { success: false, error: err.message };
-    }
+    return { success: false, error: 'updates_disabled' };
   });
 
   safeHandle('download-update', async () => {
-    try {
-      console.log('[IPC] Download update requested');
-      await appState.downloadUpdate();
-      return { success: true };
-    } catch (err: any) {
-      console.error('[IPC] download-update failed:', err);
-      return { success: false, error: err.message };
-    }
+    return { success: false, error: 'updates_disabled' };
   });
 
   // Whether this build can perform a real in-place auto-install + relaunch
   // (signed macOS build, or any packaged Windows/Linux build). The renderer
   // uses this to choose the in-app update flow vs. the manual download fallback.
   safeHandle('get-can-auto-update', async () => {
-    try {
-      return { canAutoUpdate: appState.canAutoUpdate() };
-    } catch (err: any) {
-      console.error('[IPC] get-can-auto-update failed:', err);
-      return { canAutoUpdate: false };
-    }
+    return { canAutoUpdate: false };
   });
 
   // Window movement handlers
@@ -6684,67 +6658,12 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('get-natively-pricing', async () => {
-    try {
-      const cached = _pricingCache.get('pricing');
-      if (cached && Date.now() - cached.ts < PRICING_CACHE_TTL_MS) {
-        return cached.data;
-      }
-
-      const res = await fetch('https://api.natively.software/v1/pricing', {
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as any;
-        return { ok: false, error: body.error || 'request_failed', status: res.status };
-      }
-      const data = (await res.json()) as any;
-      const result = { ok: true, ...data };
-      _pricingCache.set('pricing', { data: result, ts: Date.now() });
-      return result;
-    } catch (error: any) {
-      return { ok: false, error: error.message || 'network_error' };
-    }
+    return { ok: false, error: 'natively_api_disabled' };
   });
 
   safeHandle('get-natively-usage', async (_event, opts?: { force?: boolean }) => {
-    // Hoisted out of try so the catch block's stale-cache lookup can reach it.
-    let key: string | undefined;
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      key = CredentialsManager.getInstance().getNativelyApiKey();
-      if (!key) return { ok: false, error: 'no_key' };
-
-      // Return cached value if it's still fresh — skipped when the caller
-      // explicitly asks for a fresh fetch (the Refresh button). Without this,
-      // a manual refresh within the 60s TTL silently re-serves the same
-      // stale numbers, which reads as "the button doesn't work."
-      const cached = _usageCache.get(key);
-      if (!opts?.force && cached && Date.now() - cached.ts < USAGE_CACHE_TTL_MS) {
-        return cached.data;
-      }
-
-      const res = await fetch('https://api.natively.software/v1/usage', {
-        headers: { 'x-natively-key': key },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as any;
-        return { ok: false, error: body.error || 'request_failed', status: res.status };
-      }
-      const data = (await res.json()) as any;
-      const result = { ok: true, ...data };
-
-      // Cache the successful response
-      _usageCache.set(key, { data: result, ts: Date.now() });
-      return result;
-    } catch (error: any) {
-      // On transient DNS/network failure, serve stale cache rather than showing an error.
-      // Railway uses 1s TTL on DNS records, so a momentary resolver hiccup causes ENOTFOUND
-      // even when the server is up. Stale quota data is far better than a broken UI.
-      const stale = key ? _usageCache.get(key) : undefined;
-      if (stale) return { ...stale.data, stale: true };
-      return { ok: false, error: error.message || 'network_error' };
-    }
+    void opts;
+    return { ok: false, error: 'natively_api_disabled' };
   });
 
   // Allow other handlers to force-invalidate the usage cache (e.g. after key change)
@@ -6757,76 +6676,12 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   // Start or resume a free trial. Fetches HWID, calls server, persists token locally.
   safeHandle('trial:start', async () => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const cm = CredentialsManager.getInstance();
-
-      // Get hardware ID for HWID-binding
-      let hwid = 'unavailable';
-      try {
-        const { LicenseManager } = require('../premium/electron/services/LicenseManager');
-        hwid = LicenseManager.getInstance().getHardwareId() || 'unavailable';
-      } catch {
-        /* LicenseManager not available — fall back */
-      }
-
-      const res = await fetch('https://api.natively.software/v1/trial/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ hwid }),
-        signal: AbortSignal.timeout(10_000),
-      });
-
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as any;
-        return { ok: false, error: body.error || 'request_failed', status: res.status };
-      }
-
-      const data = (await res.json()) as any;
-
-      if (data.ok && data.trial_token && !data.expired) {
-        cm.setTrialToken(data.trial_token, data.expires_at, data.started_at);
-
-        // Auto-configure natively as the model + STT provider during trial
-        const prevSttProvider = cm.getSttProvider();
-        cm.setNativelyApiKey(TRIAL_SENTINEL_KEY); // sentinel — activates natively model routing
-        const newSttProvider = cm.getSttProvider();
-        if (newSttProvider !== prevSttProvider) {
-          await appState.reconfigureSttProvider();
-        }
-        const llmHelper = appState.processingHelper?.getLLMHelper?.();
-        if (llmHelper) llmHelper.setNativelyKey(TRIAL_SENTINEL_KEY);
-      }
-
-      const { trial_token, ...safeData } = data;
-      return { ok: true, ...safeData, hasToken: Boolean(data.trial_token) };
-    } catch (error: any) {
-      console.error('[IPC] trial:start failed:', error);
-      return { ok: false, error: error.message || 'network_error' };
-    }
+    return { ok: false, error: 'trial_disabled' };
   });
 
   // Poll the server for live trial status (remaining time + usage counters).
   safeHandle('trial:status', async () => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const token = CredentialsManager.getInstance().getTrialToken();
-      if (!token) return { ok: false, error: 'no_trial_token' };
-
-      const res = await fetch('https://api.natively.software/v1/trial/status', {
-        headers: { 'x-trial-token': token },
-        signal: AbortSignal.timeout(8_000),
-      });
-
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as any;
-        return { ok: false, error: body.error || 'request_failed', status: res.status };
-      }
-
-      return await res.json();
-    } catch (error: any) {
-      return { ok: false, error: error.message || 'network_error' };
-    }
+    return { ok: false, error: 'trial_disabled' };
   });
 
   // Return local trial state from credentials (no network call — safe for startup check).
@@ -6852,22 +6707,8 @@ export function initializeIpcHandlers(appState: AppState): void {
 
   // Record the user's post-trial choice in analytics and clean up local state.
   safeHandle('trial:convert', async (_, choice: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const token = CredentialsManager.getInstance().getTrialToken();
-      if (!token) return { ok: true }; // no token to report
-
-      await fetch('https://api.natively.software/v1/trial/convert', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-trial-token': token },
-        body: JSON.stringify({ choice }),
-        signal: AbortSignal.timeout(5_000),
-      }).catch(() => {}); // fire-and-forget — don't block local cleanup on network failure
-
-      return { ok: true };
-    } catch {
-      return { ok: true };
-    }
+    void choice;
+    return { ok: true };
   });
 
   // End trial via BYOK path: wipe Pro-ingested data, clear trial token + natively key.
@@ -7042,21 +6883,10 @@ export function initializeIpcHandlers(appState: AppState): void {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
 
-      // 1. Fire-and-forget analytics (non-blocking)
-      const token = cm.getTrialToken();
-      if (token) {
-        fetch('https://api.natively.software/v1/trial/convert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-trial-token': token },
-          body: JSON.stringify({ choice: 'byok' }),
-          signal: AbortSignal.timeout(4_000),
-        }).catch(() => {});
-      }
-
-      // 2. Clear trial token
+      // 1. Clear trial token locally. Meeting Lite does not report trial events.
       cm.clearTrialToken();
 
-      // 3. Clear the trial sentinel key + revert model / STT to open defaults
+      // 2. Clear the trial sentinel key + preserve lite defaults
       cm.setNativelyApiKey('');
       const llmHelper = appState.processingHelper?.getLLMHelper?.();
       if (llmHelper) llmHelper.setNativelyKey(null);
@@ -8778,6 +8608,18 @@ export function initializeIpcHandlers(appState: AppState): void {
       console.error('Error ending meeting:', error);
       return { success: false, error: error.message };
     }
+  });
+
+  safeHandle('meeting-question-confirm', async (_event, id: string) => {
+    return appState.confirmMeetingQuestion(String(id ?? ''));
+  });
+
+  safeHandle('meeting-question-dismiss', async (_event, id: string) => {
+    const pending = (appState as any).pendingMeetingQuestion as { id?: string } | null;
+    if (pending && pending.id === String(id ?? '')) {
+      appState.clearPendingMeetingQuestion();
+    }
+    return { success: true };
   });
 
   // TEST-TRANSCRIPT INJECTION (deep-run 2 issue 10, 2026-08-01). The all-files

@@ -276,6 +276,12 @@ parentPort.on('message', async (msg: any) => {
         language = 'english';
       }
 
+      // English-only Transformers.js checkpoints reject explicit `task` and
+      // `language` generation options. Their generation config already fixes
+      // the decoder to transcription, so only multilingual models receive
+      // those overrides.
+      const englishOnly = ENGLISH_ONLY_MODELS.has(loadedModelId);
+
       // Streaming partial passes use deterministic settings so consecutive
       // overlapping windows are stable enough for LocalAgreement-2 to
       // converge on a committed prefix. Final passes also disable
@@ -284,7 +290,6 @@ parentPort.on('message', async (msg: any) => {
       const opts: any = streaming
         ? {
             sampling_rate: 16000,
-            task: 'transcribe',
             temperature: 0,
             no_speech_threshold: 0.6,
             // Whisper's anti-loop check — drops outputs whose token gzip
@@ -298,13 +303,15 @@ parentPort.on('message', async (msg: any) => {
           }
         : {
             sampling_rate: 16000,
-            task: 'transcribe',
             condition_on_previous_text: false,
             compression_ratio_threshold: 2.4,
             logprob_threshold: -1.0,
             no_speech_threshold: 0.6,
           };
-      if (language) opts.language = language;
+      if (!englishOnly) {
+        opts.task = 'transcribe';
+        if (language) opts.language = language;
+      }
 
       // Use the pre-tokenized prompt cache populated by setPrompt messages.
       // Skip for Moonshine (cached IDs are null in that case anyway).

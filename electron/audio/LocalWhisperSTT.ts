@@ -573,7 +573,13 @@ export class LocalWhisperSTT extends EventEmitter {
     /* ──────────────── Final segment dispatch ──────────────── */
 
     private dispatchFinal(audio: Float32Array): void {
-        if (!this.worker) return;
+        // Model startup is asynchronous. During the first utterance the worker
+        // may not exist yet; retain the segment while the active session can
+        // still consume it instead of silently losing the user's first answer.
+        if (!this.worker) {
+            if (this.isActive) this.queuePendingAudio(audio);
+            return;
+        }
 
         // A final pass closes the streaming window — clear agreement state so
         // the next segment starts clean.
@@ -582,14 +588,7 @@ export class LocalWhisperSTT extends EventEmitter {
         this.streamingTaskInFlight = false;
 
         if (!this.workerReady) {
-            const MAX_PENDING = 500;
-            if (this.pendingAudio.length < MAX_PENDING) {
-                this.pendingAudio.push(audio.slice());
-            } else {
-                console.warn('[LocalWhisperSTT] Pending queue full — dropping oldest segment');
-                this.pendingAudio.shift();
-                this.pendingAudio.push(audio.slice());
-            }
+            this.queuePendingAudio(audio);
             return;
         }
 
@@ -597,6 +596,15 @@ export class LocalWhisperSTT extends EventEmitter {
             this.drainingFinalsInFlight++;
         }
         this.sendTranscribe(audio, false);
+    }
+
+    private queuePendingAudio(audio: Float32Array): void {
+        const MAX_PENDING = 500;
+        if (this.pendingAudio.length >= MAX_PENDING) {
+            console.warn('[LocalWhisperSTT] Pending queue full — dropping oldest segment');
+            this.pendingAudio.shift();
+        }
+        this.pendingAudio.push(audio.slice());
     }
 
     private sendTranscribe(audio: Float32Array, streaming: boolean): void {

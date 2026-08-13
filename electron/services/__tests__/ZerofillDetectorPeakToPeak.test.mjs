@@ -77,9 +77,9 @@ const systemBody = extractMethodBody(main, 'wireSystemCapture');
 const micBody = extractMethodBody(main, 'wireMicCapture');
 
 /**
- * Extract the zero-fill detection block within a method body. Heuristic:
- * the block is the brace-balanced region starting from the `if (...
- * !zerofillLatched && !zerofillTriggered ...)` guard.
+ * Extract the zero-fill detection block within a method body. The mic still
+ * owns a user-facing zero-fill detector; system audio delegates silence
+ * classification to SystemAudioHealthClassifier.
  */
 function extractZerofillBlock(body) {
   const idx = body.indexOf('!zerofillLatched && !zerofillTriggered');
@@ -104,7 +104,6 @@ function extractZerofillBlock(body) {
   throw new Error('could not close zerofill block');
 }
 
-const systemZerofill = extractZerofillBlock(systemBody);
 const micZerofill = extractZerofillBlock(micBody);
 
 /**
@@ -124,50 +123,20 @@ function stripComments(src) {
     .join('\n');
 }
 
-const systemZerofillCode = stripComments(systemZerofill);
 const micZerofillCode = stripComments(micZerofill);
 const mainCode = stripComments(main);
 
 // ---------------------------------------------------------------------------
-// 1. wireSystemCapture: no Math.abs in the zero-fill detection block.
+// 1. wireSystemCapture delegates silence to the pure health classifier.
 // ---------------------------------------------------------------------------
-test('B10: wireSystemCapture zero-fill block contains no Math.abs', () => {
-  assert.ok(
-    !/Math\.abs\s*\(/.test(systemZerofillCode),
-    'wireSystemCapture zero-fill detector must not use Math.abs (peak-to-peak is DC-invariant)'
-  );
+test('B10: wireSystemCapture delegates silence classification and does not emit a zero-fill banner', () => {
+  assert.match(systemBody, /SystemAudioHealthClassifier/);
+  assert.match(systemBody, /kind:\s*['"]chunk['"]/);
+  assert.doesNotMatch(systemBody, /system-zero-fill/);
 });
 
 // ---------------------------------------------------------------------------
-// 2. wireSystemCapture: peakToPeak computation present.
-// ---------------------------------------------------------------------------
-test('B10: wireSystemCapture computes peakToPeak as maxS - minS', () => {
-  assert.match(
-    systemZerofill,
-    /peakToPeak/,
-    'wireSystemCapture must declare a peakToPeak variable'
-  );
-  // Allow both spaced and tight forms.
-  assert.match(
-    systemZerofill,
-    /maxS\s*-\s*minS/,
-    'wireSystemCapture must compute (maxS - minS) for peak-to-peak'
-  );
-});
-
-// ---------------------------------------------------------------------------
-// 3. wireSystemCapture: threshold is > 100.
-// ---------------------------------------------------------------------------
-test('B10: wireSystemCapture uses peakToPeak > 100 threshold', () => {
-  assert.match(
-    systemZerofill,
-    /peakToPeak\s*>\s*100/,
-    'wireSystemCapture must latch on peakToPeak > 100 (not the legacy > 8)'
-  );
-});
-
-// ---------------------------------------------------------------------------
-// 4. wireMicCapture: same three properties.
+// 2. wireMicCapture: peak-to-peak detection.
 // ---------------------------------------------------------------------------
 test('B10: wireMicCapture zero-fill block contains no Math.abs', () => {
   assert.ok(
@@ -194,21 +163,8 @@ test('B10: wireMicCapture uses peakToPeak > 100 threshold', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. Both detector blocks initialize minS to 32767 and maxS to -32768.
+// 3. Mic detector initializes minS/maxS to int16 extremes.
 // ---------------------------------------------------------------------------
-test('B10: wireSystemCapture initializes minS=32767 and maxS=-32768 (int16 extremes)', () => {
-  assert.match(
-    systemZerofill,
-    /minS\s*=\s*32767/,
-    'minS must start at int16 max so the first sample updates it'
-  );
-  assert.match(
-    systemZerofill,
-    /maxS\s*=\s*-32768/,
-    'maxS must start at int16 min so the first sample updates it'
-  );
-});
-
 test('B10: wireMicCapture initializes minS=32767 and maxS=-32768 (int16 extremes)', () => {
   assert.match(micZerofill, /minS\s*=\s*32767/);
   assert.match(micZerofill, /maxS\s*=\s*-32768/);
@@ -243,24 +199,15 @@ test('B10: legacy `> 8` zero-fill threshold no longer appears near zerofillLatch
 });
 
 // ---------------------------------------------------------------------------
-// 7. Both detector blocks still emit sendAudioCaptureFailed with the
-//    correct channel and the unchanged message keys.
+// 6. Mic silence still emits a user-facing failure. System silence is handled
+//    by SystemAudioHealthClassifier as a diagnostic log; only hard route
+//    failures notify the user.
 // ---------------------------------------------------------------------------
-test('B10: wireSystemCapture zero-fill emits sendAudioCaptureFailed with channel="system" and mac-screen-recording-revoked-rebuild', () => {
-  assert.match(
-    systemZerofill,
-    /this\.sendAudioCaptureFailed\s*\(/,
-    'system zero-fill branch must still call sendAudioCaptureFailed'
-  );
-  assert.match(
-    systemZerofill,
-    /channel:\s*['"]system['"]/,
-    'system zero-fill payload must set channel:"system"'
-  );
-  assert.match(
-    systemZerofill,
-    /mac-screen-recording-revoked-rebuild/,
-    'system zero-fill message key must remain "mac-screen-recording-revoked-rebuild"'
+test('B10: wireSystemCapture does not turn zero-valued silence into a user failure', () => {
+  assert.doesNotMatch(
+    systemBody,
+    /channel:\s*['"]system['"][\s\S]{0,400}system-zero-fill/,
+    'system zero-fill silence must not emit a user-facing failure'
   );
 });
 

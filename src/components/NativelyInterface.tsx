@@ -14,8 +14,8 @@ import {
   MessageSquare,
   Mic,
   Pencil,
-  PointerOff,
   RefreshCw,
+  Send,
   SlidersHorizontal,
   X,
   Zap,
@@ -320,6 +320,7 @@ import { getModifierSymbol, isMac, isWindows } from '../utils/platformUtils';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
 import GlassEffectLayer from './ui/GlassEffectLayer';
 import { OverlayBanner, OverlayBannerButton } from './ui/OverlayBanner';
+
 import RollingTranscript from './ui/RollingTranscript';
 
 // PERF: hoisted plugin arrays. ReactMarkdown receives `remarkPlugins` and
@@ -2009,19 +2010,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     localStorage.setItem('natively_hideChatHidesWidget', String(hideChatHidesWidget));
   }, [isUndetectable, hideChatHidesWidget]);
 
-  // Mouse Passthrough State
-  const [isMousePassthrough, setIsMousePassthrough] = useState(false);
-  useEffect(() => {
-    window.electronAPI
-      ?.getOverlayMousePassthrough?.()
-      .then(setIsMousePassthrough)
-      .catch(() => {});
-    const unsub = window.electronAPI?.onOverlayMousePassthroughChanged?.((v) =>
-      setIsMousePassthrough(v),
-    );
-    return () => unsub?.();
-  }, []);
-
   // Audio capture / screen-recording warning banner. Two distinct IPC
   // events feed the same banner surface but require different title and
   // action: the macOS screen-recording-permission denial points at the
@@ -2048,6 +2036,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     titleKey?: string;
   };
   const [systemAudioWarning, setSystemAudioWarning] = useState<SystemAudioWarning | null>(null);
+  const [meetingQuestionCandidate, setMeetingQuestionCandidate] = useState<{
+    id: string;
+    text: string;
+    confidence: number;
+    createdAt: number;
+  } | null>(null);
   // UX2: in-flight guard for the "Repair Permissions" button so a double-click
   // can't fire two concurrent tccutil sequences (whose second-arriving response
   // would clobber the first's banner mid-render).
@@ -3339,6 +3333,22 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     });
   };
 
+  const confirmMeetingQuestion = useCallback(async (candidateId: string) => {
+    const result = await window.electronAPI?.confirmMeetingQuestion?.(candidateId);
+    if (result?.success) {
+      setMeetingQuestionCandidate(null);
+      setIsProcessing(true);
+      pinAnswerPanel();
+    } else if (result?.error === 'candidate_expired') {
+      setMeetingQuestionCandidate(null);
+    }
+  }, []);
+
+  const dismissMeetingQuestion = useCallback((candidateId: string) => {
+    setMeetingQuestionCandidate(null);
+    void window.electronAPI?.dismissMeetingQuestion?.(candidateId);
+  }, []);
+
   // STT Status listener — must survive isExpanded changes.
   // If registered inside the [isExpanded] effect, events are dropped during cleanup.
   useEffect(() => {
@@ -4488,6 +4498,19 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           setIsInterviewerSpeaking(false);
         }, 3000);
       }),
+    );
+
+    cleanups.push(
+      window.electronAPI.onMeetingQuestionCandidate?.((candidate) => {
+        setMeetingQuestionCandidate(candidate);
+        setIsExpanded(true);
+      }) ?? (() => {}),
+    );
+
+    cleanups.push(
+      window.electronAPI.onMeetingStateChanged?.((data) => {
+        if (!data.isActive) setMeetingQuestionCandidate(null);
+      }) ?? (() => {}),
     );
 
     // AI Suggestions from native audio (legacy)
@@ -6753,9 +6776,7 @@ Provide only the answer, nothing else.`;
       }
     },
     toggleMousePassthrough: () => {
-      const newState = !isMousePassthrough;
-      setIsMousePassthrough(newState);
-      window.electronAPI?.setOverlayMousePassthrough?.(newState);
+      window.electronAPI?.toggleOverlayMousePassthrough?.();
     },
     takeScreenshot: async () => {
       try {
@@ -6794,9 +6815,7 @@ Provide only the answer, nothing else.`;
       }
     },
     toggleMousePassthrough: () => {
-      const newState = !isMousePassthrough;
-      setIsMousePassthrough(newState);
-      window.electronAPI?.setOverlayMousePassthrough?.(newState);
+      window.electronAPI?.toggleOverlayMousePassthrough?.();
     },
     takeScreenshot: async () => {
       try {
@@ -8340,6 +8359,33 @@ Provide only the answer, nothing else.`;
 
               {/* Input Area */}
               <div className="p-3 pt-0">
+                {meetingQuestionCandidate && (
+                  <OverlayBanner
+                    className="mb-2"
+                    icon={<Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />}
+                    title={t('Detected Meeting Question')}
+                    message={meetingQuestionCandidate.text}
+                    onDismiss={() => dismissMeetingQuestion(meetingQuestionCandidate.id)}
+                    dismissLabel={t('Dismiss')}
+                    actions={
+                      <>
+                        <OverlayBannerButton
+                          variant="secondary"
+                          onClick={() => dismissMeetingQuestion(meetingQuestionCandidate.id)}
+                        >
+                          {t('Ignore')}
+                        </OverlayBannerButton>
+                        <OverlayBannerButton
+                          variant="primary"
+                          onClick={() => void confirmMeetingQuestion(meetingQuestionCandidate.id)}
+                        >
+                          <Send className="w-3 h-3 mr-1" />
+                          {t('Send to AI')}
+                        </OverlayBannerButton>
+                      </>
+                    }
+                  />
+                )}
                 {/* Latent Context Preview (Attached Screenshot) */}
                 {attachedContext.length > 0 && (
                   <div
@@ -8693,28 +8739,6 @@ Provide only the answer, nothing else.`;
                       </button>
                     </div>
 
-                    {/* Mouse Passthrough Toggle */}
-                    <div className="relative">
-                      <button
-                        onClick={() => {
-                          const newState = !isMousePassthrough;
-                          setIsMousePassthrough(newState);
-                          window.electronAPI?.setOverlayMousePassthrough?.(newState);
-                        }}
-                        className={`
-                                                    w-7 h-7 flex items-center justify-center rounded-lg
-                                                    interaction-base interaction-press
-                                                    ${
-                                                      isMousePassthrough
-                                                        ? 'overlay-icon-surface overlay-icon-surface-hover text-accent-primary opacity-100'
-                                                        : 'overlay-icon-surface overlay-icon-surface-hover overlay-text-interactive'
-                                                    }
-                                                `}
-                        style={appearance.iconStyle}
-                      >
-                        <PointerOff className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
                   </div>
 
                   <button

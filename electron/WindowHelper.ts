@@ -19,6 +19,7 @@ import {
   interpolateBounds,
 } from './utils/launcherResizeAnimation';
 import { attachNoActivate, isNoActivateManaged } from './utils/windowsFocusPolicy';
+import { shouldIgnoreOverlayAuxWindow } from './utils/overlayInteractionPolicy';
 
 const isEnvDev = process.env.NODE_ENV === 'development';
 const isPackaged = app.isPackaged;
@@ -1327,8 +1328,12 @@ export class WindowHelper {
         this.overlayWindow.setFocusable(true);
       }
     }
+    const auxKinds = new Map<BrowserWindow, 'pill' | 'resize-toggle'>([
+      ...(this.pillWindow ? [[this.pillWindow, 'pill'] as const] : []),
+      ...(this.toggleWindow ? [[this.toggleWindow, 'resize-toggle'] as const] : []),
+    ]);
     auxWindows.forEach((w) => {
-      if (passthrough) {
+      if (shouldIgnoreOverlayAuxWindow(auxKinds.get(w) ?? 'pill', passthrough)) {
         w.setIgnoreMouseEvents(true, { forward: true });
       } else {
         w.setIgnoreMouseEvents(false);
@@ -1590,7 +1595,7 @@ export class WindowHelper {
       if (process.platform === 'darwin') {
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
         win.setHiddenInMissionControl(true);
-        win.setAlwaysOnTop(true, 'floating');
+        win.setAlwaysOnTop(true, 'floating', 0);
         win.once('ready-to-show', () => {
           if (win.isDestroyed()) return;
           try {
@@ -1623,6 +1628,10 @@ export class WindowHelper {
         if (this.toggleWindow === win) this.toggleWindow = null;
       });
     }
+
+    // Apply the current state immediately. This covers startup/reload races
+    // where passthrough was enabled before the auxiliary renderers finished.
+    this.syncOverlayInteractionPolicy(true);
 
     // Group sync — see the coordination model comment above.
     this.overlayWindow.on('move', () => {

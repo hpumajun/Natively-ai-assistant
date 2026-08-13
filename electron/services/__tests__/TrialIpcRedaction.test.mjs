@@ -11,7 +11,7 @@ function read(relativePath) {
   return fs.readFileSync(path.join(root, relativePath), 'utf8');
 }
 
-test('trial IPC handlers do not return raw trial tokens to the renderer', () => {
+test('disabled trial IPC handlers do not expose or return trial tokens', () => {
   const source = read('electron/ipcHandlers.ts');
   const startStart = source.search(/safeHandle\(['"]trial:start['"]/);
   const statusStart = source.search(/safeHandle\(['"]trial:status['"]/, startStart);
@@ -22,8 +22,8 @@ test('trial IPC handlers do not return raw trial tokens to the renderer', () => 
 
   assert.ok(startStart >= 0, 'trial:start handler should exist');
   assert.ok(localStart >= 0, 'trial:get-local handler should exist');
-  assert.match(startHandler, /const \{ trial_token, \.\.\.safeData \} = data/);
-  assert.match(startHandler, /return \{ ok: true, \.\.\.safeData, hasToken: Boolean\(data\.trial_token\) \}/);
+  assert.match(startHandler, /error:\s*['"]trial_disabled['"]/);
+  assert.doesNotMatch(startHandler, /trial_token/);
   assert.doesNotMatch(startHandler, /return \{ ok: true, \.\.\.data \}/);
   assert.doesNotMatch(localHandler, /trialToken:\s*token/);
 });

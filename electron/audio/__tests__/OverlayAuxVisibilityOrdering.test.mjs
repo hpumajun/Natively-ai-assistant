@@ -189,6 +189,20 @@ test('hideMainWindow hides the aux chrome before the overlay body', () => {
   );
 });
 
+test('only the pill and resize toggle are welded as overlay auxiliary windows', () => {
+  const createAux = source.slice(source.indexOf('private createOverlayAuxWindows'));
+  const weldBlockStart = createAux.indexOf('if (this.overlayGroupWelded) {');
+  assert.notEqual(weldBlockStart, -1, 'expected the macOS overlay welding block');
+  const weldBlockEnd = createAux.indexOf('\n    }', weldBlockStart);
+  assert.notEqual(weldBlockEnd, -1, 'expected the end of the macOS overlay welding block');
+  const weldBlock = createAux.slice(weldBlockStart, weldBlockEnd);
+
+  assert.match(weldBlock, /this\.pillWindow\.setParentWindow\(this\.overlayWindow\)/);
+  assert.match(weldBlock, /this\.toggleWindow\.setParentWindow\(this\.overlayWindow\)/);
+  assert.doesNotMatch(source, /passthroughToggleWindow/);
+  assert.doesNotMatch(source, /overlay-passthrough-toggle/);
+});
+
 // ── Welded overlay group (macOS child windows) ──────────────────────────────
 // The pill/toggle become real AppKit child windows of the shell, so the group
 // moves in ONE window-server transaction and cannot come apart. Measured on

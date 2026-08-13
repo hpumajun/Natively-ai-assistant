@@ -296,7 +296,10 @@ export class TelemetryService {
 
   track(input: TelemetryEventInput): void {
     if (!this.enabled) return;
+    this.trackEnabled(input);
+  }
 
+  private trackEnabled(input: TelemetryEventInput): void {
     // HARD CONTRACT: telemetry must NEVER throw or block on the live answer
     // path. Every span/trace mark routes through here, all inside the engine's
     // outer try — an exception would be swallowed into the answer's catch and

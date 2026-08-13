@@ -418,29 +418,25 @@ pub struct MicrophoneCapture {
 impl MicrophoneCapture {
     #[napi(constructor)]
     pub fn new(device_id: Option<String>) -> napi::Result<Self> {
-        // Eagerly create the stream to detect device errors early and read the
-        // native sample rate.
-        let input = match microphone::MicrophoneStream::new(device_id.clone()) {
-            Ok(i) => i,
-            Err(e) => return Err(napi::Error::from_reason(format!("Failed: {}", e))),
-        };
-
-        let native_rate = input.sample_rate();
+        // Keep construction HAL-clean. Creating a CPAL input stream can claim
+        // the macOS microphone before a meeting starts, preventing Fn system
+        // dictation from acquiring the input device. The stream is created by
+        // start(), where the caller has explicitly requested meeting capture.
         println!(
-            "[MicrophoneCapture] Initialized. Device: {:?}, Rate: {}Hz",
-            device_id, native_rate
+            "[MicrophoneCapture] Initialized wrapper (lazy). Device: {:?}",
+            device_id
         );
-
-        // Emitted rate is canonical 16kHz unless native is already 16kHz.
-        let emitted_rate = if native_rate == CANONICAL_STT_RATE { native_rate } else { CANONICAL_STT_RATE };
 
         Ok(MicrophoneCapture {
             stop_signal: Arc::new(AtomicBool::new(false)),
             capture_thread: None,
-            sample_rate: Arc::new(AtomicU32::new(emitted_rate)),
-            native_sample_rate: Arc::new(AtomicU32::new(native_rate)),
+            // 48kHz is the common macOS input rate and is only a pre-start
+            // diagnostic default. start() replaces it with the real device
+            // rate before any audio is handed to STT.
+            sample_rate: Arc::new(AtomicU32::new(CANONICAL_STT_RATE)),
+            native_sample_rate: Arc::new(AtomicU32::new(48000)),
             device_id,
-            input: Some(input),
+            input: None,
         })
     }
 

@@ -14,17 +14,8 @@ let _premiumAvailable: boolean | null = null;
  */
 export function isPremiumAvailable(): boolean {
     if (_premiumAvailable !== null) return _premiumAvailable;
-
-    try {
-        // Probe for the critical premium modules in the premium/ directory
-        require('../../premium/electron/services/LicenseManager');
-        require('../../premium/electron/knowledge/KnowledgeOrchestrator');
-        _premiumAvailable = true;
-    } catch {
-        _premiumAvailable = false;
-        console.log('[FeatureGate] Premium modules not available — running in source-available mode.');
-    }
-
+    _premiumAvailable = false;
+    console.log('[FeatureGate] Premium modules disabled for Meeting Lite.');
     return _premiumAvailable;
 }
 
