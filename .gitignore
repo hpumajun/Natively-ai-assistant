@@ -473,6 +473,7 @@ tools/
 # Vision benchmark source documentation + generated reports
 !docs/
 docs/*
+!/docs/MEETING_LITE_USAGE.md
 !docs/VISION_MODEL_BENCHMARK.md
 benchmark-results/
 
