@@ -18,6 +18,7 @@ import {
   Send,
   SlidersHorizontal,
   X,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import {
@@ -997,6 +998,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   >('awaiting-audio');
   const [sttInterviewerError, setSttInterviewerError] = useState<string>('');
   const [sttInterviewerProvider, setSttInterviewerProvider] = useState<string>('');
+  const [isMeetingActive, setIsMeetingActive] = useState(false);
+  const [systemAudioRestarting, setSystemAudioRestarting] = useState(false);
+  const [sttNotConfigured, setSttNotConfigured] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [conversationContext, setConversationContext] = useState<string>('');
@@ -2058,6 +2062,44 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // apply a fresh grant until the app relaunches, but a Restart button offered
   // before the grant exists is an action that cannot work yet.
   const [permissionPaneVisited, setPermissionPaneVisited] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    const unsubscribe = window.electronAPI?.onMeetingStateChanged?.((data) => {
+      if (!mounted) return;
+      setIsMeetingActive(data.isActive);
+      if (!data.isActive) setSystemAudioRestarting(false);
+    });
+    const meetingActiveRequest = window.electronAPI?.getMeetingActive?.();
+    void meetingActiveRequest?.then((active) => {
+      if (mounted) setIsMeetingActive(active);
+    });
+    return () => {
+      mounted = false;
+      unsubscribe?.();
+    };
+  }, []);
+
+  const showManualSystemAudioFallback =
+    isMeetingActive &&
+    !sttNotConfigured &&
+    sttInterviewerStatus !== 'connected';
+
+  const restartSystemAudio = useCallback(async () => {
+    if (systemAudioRestarting) return;
+    setSystemAudioRestarting(true);
+    try {
+      const result = await window.electronAPI?.restartSystemAudioCapture?.();
+      if (!result?.success) {
+        console.warn('[UI] Manual system-audio fallback failed:', result?.error);
+      }
+    } catch (error) {
+      console.warn('[UI] Manual system-audio fallback request failed:', error);
+    } finally {
+      setSystemAudioRestarting(false);
+    }
+  }, [systemAudioRestarting]);
+
   useEffect(() => {
     const unsub = window.electronAPI?.onSystemAudioPermissionDenied?.((message: string, titleKey?: string) => {
       // screen-recording-permission is implicitly system-channel (it's the
@@ -2097,7 +2139,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   }, []);
 
   // PR #173: STT not configured warning — shown when provider is 'none' during a meeting
-  const [sttNotConfigured, setSttNotConfigured] = useState(false);
   useEffect(() => {
     let mounted = true;
     // Track whether the live listener has fired — if it has, the mount-time
@@ -7443,7 +7484,7 @@ Provide only the answer, nothing else.`;
   // Suppressed: mode label pill is not required in the UI.
   // Suppressed: LLM privacy label pill is not required in the UI.
   // Suppressed: vision pill ("Vision: provider") is not required in the UI.
-  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext;
+  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || showManualSystemAudioFallback;
   const statusPillBaseClass = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl ${isLightTheme ? 'bg-white/55 border-black/10' : 'bg-black/20 border-white/10'}`;
 
   // Suppress the shell's scale/translate entry animation until it has rendered
@@ -7613,6 +7654,27 @@ Provide only the answer, nothing else.`;
                     <Mic className="h-3 w-3 opacity-70" />
                     <span>{sttSummary.label}</span>
                   </div>
+                )}
+                {showManualSystemAudioFallback && (
+                  <button
+                    type="button"
+                    onClick={() => void restartSystemAudio()}
+                    disabled={systemAudioRestarting}
+                    aria-busy={systemAudioRestarting}
+                    title={t('Start global system audio...')}
+                    className={`${statusPillBaseClass} overlay-text-interactive cursor-pointer transition-opacity hover:opacity-90 disabled:cursor-wait disabled:opacity-60`}
+                  >
+                    {systemAudioRestarting ? (
+                      <RefreshCw className="h-3 w-3 animate-spin opacity-70" />
+                    ) : (
+                      <Volume2 className="h-3 w-3 opacity-70" />
+                    )}
+                    <span>
+                      {systemAudioRestarting
+                        ? t('Starting global system audio...')
+                        : t('Start global system audio...')}
+                    </span>
+                  </button>
                 )}
                 {pageContext && (
                   <div

@@ -1421,6 +1421,10 @@ export class AppState {
   // before booting a new session so the shared STT instances are not torn down
   // mid-meeting by a stale teardown task.
   private _pendingTeardown: Promise<void> | null = null;
+  // User-triggered system-audio recovery is independent from the automatic
+  // recovery counter. Coalescing requests prevents two CoreAudio taps from
+  // being created when the fallback button is double-clicked.
+  private _manualSystemAudioRestartPromise: Promise<{ success: boolean; error?: string }> | null = null;
   // Tracks meeting IDs currently being processed by processCompletedMeetingForRAG.
   // Without this guard, a rapid stop→start→stop cycle could enqueue the same
   // meeting for RAG twice (e.g. recovery retry + normal completion), duplicating
@@ -4769,6 +4773,10 @@ export class AppState {
       const recoveryMeetingGeneration = this._meetingGeneration;
       const isRecoveryCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === recoveryMeetingGeneration;
       if (!isRecoveryCurrentMeeting()) return; // Only attempt recovery during active meetings
+      if (this._manualSystemAudioRestartPromise) {
+        console.warn('[AudioRecovery] Manual system-audio restart in progress — deferring automatic recovery.');
+        return;
+      }
 
       // Cross-flow mutex with handleDefaultOutputChanged. Both flows
       // destroy+recreate `this.systemAudioCapture`; without this guard, a
@@ -4888,6 +4896,103 @@ export class AppState {
   }
 
   /**
+   * Restart only the interviewer/system-audio capture for the active meeting.
+   *
+   * This is the manual fallback for cases where Teams, Feishu, or Tencent
+   * Meeting is playing audio but automatic capture has not produced chunks.
+   * The microphone capture and microphone STT are deliberately untouched so
+   * macOS dictation/Fn input keeps its existing focus and permission state.
+   */
+  public restartSystemAudioCapture(): Promise<{ success: boolean; error?: string }> {
+    if (!this.isMeetingActive) {
+      return Promise.resolve({ success: false, error: 'meeting_inactive' });
+    }
+    if (this._manualSystemAudioRestartPromise) {
+      return this._manualSystemAudioRestartPromise;
+    }
+
+    const meetingGeneration = this._meetingGeneration;
+    const isCurrentMeeting = () =>
+      this.isMeetingActive && this._meetingGeneration === meetingGeneration;
+
+    const operation = (async (): Promise<{ success: boolean; error?: string }> => {
+      let freshCapture: SystemAudioCapture | null = null;
+      try {
+        // Destroy first and await native teardown. SystemAudioCapture.stop()
+        // releases CoreAudio/SCK asynchronously, so constructing immediately
+        // would race the old tap and recreate the original silent-capture bug.
+        const oldCapture = this.systemAudioCapture;
+        this.systemAudioCapture = null;
+        this._sysSttRateApplied = false;
+        (oldCapture as any)?.__disarmStuckWatchdog?.();
+        await oldCapture?.destroy();
+
+        if (!isCurrentMeeting()) {
+          return { success: false, error: 'meeting_inactive' };
+        }
+
+        const screenCapability = await resolveMacScreenCaptureCapability('manual system audio restart');
+        if (!isCurrentMeeting()) {
+          return { success: false, error: 'meeting_inactive' };
+        }
+        if (screenCapability.effectiveDenied) {
+          this.sendSystemAudioPermissionDenied(
+            screenCapability.message ?? formatPermissionMessage('screen-recording-denied'),
+            screenCapability.titleKey ?? permissionTitleKey('screen-recording-denied'),
+          );
+          return { success: false, error: 'screen_recording_permission_denied' };
+        }
+
+        if (!this.googleSTT) {
+          this.googleSTT = this.createSTTProvider('interviewer');
+        }
+        if (!this.googleSTT) {
+          throw new Error('Interviewer STT provider is not configured.');
+        }
+
+        freshCapture = new SystemAudioCapture(this._lastRequestedOutputDeviceId);
+        this.systemAudioCapture = freshCapture;
+        this.wireSystemCapture(freshCapture, '(ManualFallback)');
+        freshCapture.start();
+        this.googleSTT?.start();
+        this._systemAudioRecoveryAttempts = 0;
+        this._systemAudioConsecutiveFailures = 0;
+        this.startDefaultOutputWatcher();
+        console.log('[Main] Manual system-audio fallback started successfully.');
+        return { success: true };
+      } catch (error: any) {
+        console.error('[Main] Manual system-audio fallback failed:', error);
+        if (freshCapture && this.systemAudioCapture === freshCapture) {
+          this.systemAudioCapture = null;
+          (freshCapture as any).__disarmStuckWatchdog?.();
+          await freshCapture.destroy().catch((destroyError) => {
+            console.warn('[Main] Failed to clean up manual system-audio fallback:', destroyError);
+          });
+        }
+        if (isCurrentMeeting()) {
+          this.sendAudioCaptureFailed({
+            channel: 'system',
+            message: error?.message || 'Manual system-audio capture failed to start.',
+            attempt: 0,
+            maxAttempts: 0,
+            terminal: true,
+            stuck: false,
+          });
+        }
+        return { success: false, error: error?.message || 'system_audio_restart_failed' };
+      }
+    })();
+
+    const trackedOperation = operation.finally(() => {
+      if (this._manualSystemAudioRestartPromise === trackedOperation) {
+        this._manualSystemAudioRestartPromise = null;
+      }
+    });
+    this._manualSystemAudioRestartPromise = trackedOperation;
+    return trackedOperation;
+  }
+
+  /**
    * Default-output-device watcher.
    *
    * macOS CoreAudio Tap is per-device — it captures audio from one specific
@@ -4975,6 +5080,10 @@ export class AppState {
     const isCurrentMeeting = () => this.isMeetingActive && this._meetingGeneration === meetingGeneration;
     if (this._isQuitting) return;
     if (!isCurrentMeeting()) return;
+    if (this._manualSystemAudioRestartPromise) {
+      console.log('[DefaultOutputWatcher] Manual system-audio restart in progress — deferring route change.');
+      return;
+    }
     if (this._defaultOutputSwitchInProgress) return;
     // Cross-flow mutex: also bail if the recovery handler is mid-rebuild.
     // Both flows destroy + recreate `this.systemAudioCapture` and both await

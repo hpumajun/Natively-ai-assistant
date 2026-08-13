@@ -1,6 +1,6 @@
 # Meeting Lite
 
-Meeting Lite 是基于 Natively 改造的 macOS 内部会议助手。它面向 Teams、飞书、Zoom、Google Meet 等桌面会议场景，使用本地 Whisper/ONNX 模型转写会议音频，再把经过确认的问题发送给 DeepSeek 或其他兼容的云端大模型，最后在浮层中显示回答。
+Meeting Lite 是基于 Natively 改造的 macOS 内部会议助手。当前优先面向 Microsoft Teams、飞书和腾讯会议桌面客户端，使用本地 Whisper/ONNX 模型转写会议音频，再把经过确认的问题发送给 DeepSeek 或其他兼容的云端大模型，最后在浮层中显示回答。
 
 当前仓库的目标是先把最小可用链路做稳定：
 
@@ -18,7 +18,8 @@ Meeting Lite 是基于 Natively 改造的 macOS 内部会议助手。它面向 T
 ## 当前能力
 
 - 仅针对 macOS 进行构建和验证，支持 Apple Silicon 和 Intel 的 Electron 构建目标。
-- 采集会议软件播放的系统音频，并将其作为对方/面试官语音处理。
+- 采集 macOS 当前系统输出音频，并将其作为对方/面试官语音处理；Teams、飞书和腾讯会议是当前优先验证的桌面客户端。
+- 系统音频是全局输出采集，不是按应用进程隔离的录音。通知声、音乐或其他系统播放内容可能进入 `interviewer` 通道，耳机使用和关闭无关通知音频可以降低干扰。
 - 可选采集麦克风音频，用于识别用户自己的语音输入；麦克风内容不会自动触发会议问题回答。
 - 默认使用本地 Whisper/ONNX 转写，音频不上传到 STT 云服务。
 - 支持下载和管理多个本地模型，包括多语言 Whisper、Whisper Large v3 Turbo、Parakeet CTC 0.6B 等。
@@ -32,9 +33,10 @@ Meeting Lite 是基于 Natively 改造的 macOS 内部会议助手。它面向 T
 ## 非目标与当前限制
 
 - 当前不是 macOS 系统听写输入法替代品。应用不会抢占 Fn 语音输入，也不保证会议运行期间系统听写始终可用。
-- 本地 STT 需要用户先安装至少一个模型；首次使用模型会下载较大的 ONNX 文件。
+- 本地 STT 需要用户先安装至少一个模型；首次使用模型会下载较大的 ONNX 文件。Whisper Large v3 Turbo 的当前混合精度缓存约占 2.8 GB，实际占用取决于模型和精度配置。
 - Parakeet CTC 0.6B 不能解决中文识别需求，它是英文 CTC 模型。
 - 系统音频捕获依赖 macOS 的 Screen Recording / System Audio 权限；麦克风输入依赖 Microphone 权限。
+- 如果会议开始后 interviewer STT 一直处于连接中或没有恢复，可在会议浮层状态区域点击 `Start global system audio...`，只重建系统音频采集和 interviewer STT，不会重启麦克风通道。
 - 自动回答目前依赖“最终片段 + 置信度 + 疑问句特征”这一保守规则，不承诺识别所有隐含问题。
 - 本项目是内部使用改造版。上游源码中仍可能保留未纳入当前交付路径的 provider 或兼容代码，不代表这些功能已作为 Meeting Lite 的核心能力验证。
 
@@ -79,7 +81,7 @@ npm run typecheck:electron
 3. 在 `Speech Engine` 的模型库安装一个本地模型。
 4. 中英文会议选择多语言模型，并将其设置为 `Mic` 和/或 `System` 的转写模型。
 5. 在 macOS `System Settings > Privacy & Security` 中允许 Meeting Lite 使用：
-   - `Screen Recording`：采集 Teams、飞书等会议软件的系统音频。
+   - `Screen Recording`：采集 Teams、飞书和腾讯会议等桌面客户端播放的系统音频。
    - `Microphone`：启用麦克风通道时需要。
    - `Accessibility`：如果使用应用快捷键或全局键盘监听，需要允许。
 6. 修改权限后完全退出并重新启动应用，再开始会议。
@@ -91,7 +93,7 @@ npm run typecheck:electron
 模型通过设置页下载，缓存目录由 Electron 的 `userData` 决定，通常位于：
 
 ```text
-~/Library/Application Support/Meeting Lite/whisper-models
+~/Library/Application Support/natively-meeting-lite/whisper-models
 ```
 
 推荐选择：
@@ -101,20 +103,21 @@ npm run typecheck:electron
 | 英文实时会议、低资源 | `onnx-community/moonshine-tiny-ONNX` | 英文，速度快，准确率适中 |
 | 英文质量优先 | `onnx-community/parakeet-ctc-0.6b-ONNX` | 英文，约 583 MB，单 ONNX session |
 | 中英文混合、资源有限 | `Xenova/whisper-small` | 多语言，约 466 MB |
-| 中英文混合、准确率优先 | `onnx-community/whisper-large-v3-turbo-ONNX` | 多语言，约 1 GB，资源占用较高 |
+| 中英文混合、准确率优先 | `onnx-community/whisper-large-v3-turbo-ONNX` | 多语言，当前混合精度缓存约 2.8 GB，资源占用较高 |
 
 不要为中文会议选择 `*.en`、Moonshine 或 Parakeet；这些模型的语言能力不是中英双语。
 
 ## 会议使用流程
 
-1. 先启动 Meeting Lite，再进入 Teams、飞书或其他会议软件。
+1. 先启动 Meeting Lite，再进入 Teams、飞书或腾讯会议桌面客户端。
 2. 点击开始会议，等待系统音频和本地 STT 状态进入可用状态。
-3. 对方说话后，系统音频会被转写为 `interviewer` 片段并显示在界面中。
-4. 只有最终片段、置信度达到阈值且文本符合中英文疑问句特征时，才会生成 `Detected Meeting Question` 候选。
-5. 检查候选内容，点击 `Send to AI` 才会发送给 DeepSeek 或当前选定的回答模型；不需要回答时点击 `Ignore`。
-6. 回答会在会议浮层中流式显示。
+3. 对方说话后，系统输出音频会被转写为 `interviewer` 片段并显示在界面中。
+4. 如果系统音频没有恢复，在浮层顶部点击 `Start global system audio...`；该操作只重建系统音频通道，完成后以 interviewer STT 状态为准。
+5. 只有最终片段、置信度达到阈值且文本符合中英文疑问句特征时，才会生成 `Detected Meeting Question` 候选。
+6. 检查候选内容，点击 `Send to AI` 才会发送给 DeepSeek 或当前选定的回答模型；不需要回答时点击 `Ignore`。
+7. 回答会在会议浮层中流式显示。
 
-系统音频和麦克风是两条独立通道：前者用于识别对方问题，后者主要用于识别用户自己的语音。两条通道可以使用不同的本地模型。
+系统音频和麦克风是两条独立通道：前者用于识别对方问题，后者主要用于识别用户自己的语音。两条通道可以使用不同的本地模型。系统音频手动恢复不会抢占或重建麦克风通道，因此不会改变 Fn 系统听写使用的麦克风路径。
 
 ## 数据边界
 
@@ -134,7 +137,8 @@ node --test \
   electron/audio/__tests__/AutomaticMeetingAnswerConfirmation.test.mjs \
   electron/audio/__tests__/AutomaticMeetingAnswerWiring.test.mjs \
   electron/audio/__tests__/LocalWhisperPendingAudio.test.mjs \
-  electron/audio/__tests__/ParakeetSingleSessionLayout2026_08_06.test.mjs
+  electron/audio/__tests__/ParakeetSingleSessionLayout2026_08_06.test.mjs \
+  electron/services/__tests__/ManualSystemAudioFallback.test.mjs
 ```
 
 常用完整检查：

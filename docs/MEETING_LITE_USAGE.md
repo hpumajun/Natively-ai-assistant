@@ -1,6 +1,6 @@
 # Meeting Lite 内部使用说明
 
-本文只描述当前 macOS 内部构建已经接入的会议问答主流程。
+本文只描述当前 macOS 内部构建已经接入的会议问答主流程。当前优先验证 Microsoft Teams、飞书和腾讯会议桌面客户端；Zoom、Google Meet 等上游兼容代码不代表本版本已完成同等验证。
 
 ## 1. 配置顺序
 
@@ -38,7 +38,7 @@
 
 在 `System Settings > Privacy & Security` 中检查 Meeting Lite：
 
-- `Screen Recording`：系统音频通道所需。Teams 或飞书的音频没有进入转写时，首先检查这里。
+- `Screen Recording`：系统音频通道所需。Teams、飞书或腾讯会议的音频没有进入转写时，首先检查这里。
 - `Microphone`：麦克风通道所需。启用麦克风时，应用会请求该权限。
 - `Accessibility`：全局快捷键或键盘监听所需。
 
@@ -49,11 +49,13 @@
 1. 启动 Meeting Lite。
 2. 确认本地模型和回答 provider 已配置。
 3. 点击开始会议。
-4. 进入 Teams、飞书、Zoom 或其他会议软件。
+4. 进入 Teams、飞书或腾讯会议桌面客户端。
 5. 等待系统音频状态从连接中变为可用。
-6. 对方提出问题后，等待最终转写片段。
-7. 在 `Detected Meeting Question` 中检查识别结果。
-8. 点击 `Send to AI` 后等待回答；点击 `Ignore` 可丢弃本次候选。
+6. 如果 interviewer 状态持续连接中、失败或没有转写，在浮层状态区域点击 `Start global system audio...`。
+7. 等待系统音频重新建立，并以 interviewer STT 状态和转写结果判断是否恢复。
+8. 对方提出问题后，等待最终转写片段。
+9. 在 `Detected Meeting Question` 中检查识别结果。
+10. 点击 `Send to AI` 后等待回答；点击 `Ignore` 可丢弃本次候选。
 
 应用不会把每一段系统音频直接发送给回答模型。自动问答路径需要经过以下门槛：
 
@@ -69,6 +71,19 @@
 
 麦克风通道与系统音频通道分离。麦克风转写用于用户自己的语音输入，不会因为用户说了一句疑问句就自动触发对方问题回答。
 
+### 3.1 系统音频手动恢复
+
+自动采集失败时，浮层会在会议进行中显示 `Start global system audio...`。点击后执行以下操作：
+
+- 检查系统音频权限；
+- 销毁并重建 `SystemAudioCapture`；
+- 重新连接系统音频到 interviewer 本地 Whisper STT；
+- 复用既有状态、权限和错误事件。
+
+该操作不会重启 `MicrophoneCapture`，不会启动新的麦克风 STT，也不会直接触发 AI 回答。按钮在恢复期间会禁用，失败后可以再次点击。会议结束后按钮不会继续创建音频资源。
+
+系统音频捕获是 macOS 全局输出采集，不是按 Teams、飞书或腾讯会议进程做硬隔离。因此系统通知、音乐、浏览器视频或其他播放内容也可能进入 `interviewer` 通道。建议使用耳机、关闭无关通知和媒体播放，并在发送问题前检查候选文本。
+
 ## 4. 中文识别检查清单
 
 如果只能识别英文：
@@ -83,12 +98,13 @@
 
 ## 5. 音频状态排查
 
-### 状态一直是“连接中”
+### 状态一直是“连接中”或没有 interviewer 转写
 
 - 确认应用已获得 `Screen Recording` 权限。
 - 确认会议软件正在输出声音，而不是只连接了耳机但没有播放内容。
 - 在会议软件和 macOS 声音设置中检查当前输出设备。
 - 完全退出 Meeting Lite 后重启，再重新开始会议。
+- 在会议浮层点击 `Start global system audio...`，观察系统音频和 interviewer STT 是否重新连接。
 - 查看终端日志中的 `SystemAudioCapture`、`LocalWhisperSTT` 和 `native-audio` 关键词。
 
 ### 麦克风无法使用
@@ -114,13 +130,23 @@
 
 ## 6. 本地模型缓存与清理
 
-模型默认保存在：
+模型默认保存在 Electron `userData` 下的 `whisper-models` 目录。开发环境通常类似：
 
 ```text
-~/Library/Application Support/Meeting Lite/whisper-models
+~/Library/Application Support/natively-meeting-lite/whisper-models
 ```
 
 优先使用设置页删除模型。不要在模型正在被 `Mic` 或 `System` 使用时直接删除缓存目录；应先切换模型或停止会议。
+
+Whisper Large v3 Turbo 当前采用 FP32 encoder + quantized decoder 的混合配置，运行所需的最小 ONNX 文件是：
+
+```text
+onnx/encoder_model.onnx
+onnx/encoder_model.onnx_data
+onnx/decoder_model_merged_quantized.onnx
+```
+
+还需要仓库中的 tokenizer/config 元数据。不要把 `model.safetensors` 直接放入该目录；当前 Electron 推理链加载的是 ONNX 文件。该组合在本机约占 2.8 GB，文件大小会随精度配置变化。
 
 ## 7. 开发验证
 
@@ -134,7 +160,8 @@ node --test \
   electron/audio/__tests__/AutomaticMeetingAnswerConfirmation.test.mjs \
   electron/audio/__tests__/AutomaticMeetingAnswerWiring.test.mjs \
   electron/audio/__tests__/LocalWhisperPendingAudio.test.mjs \
-  electron/audio/__tests__/ParakeetSingleSessionLayout2026_08_06.test.mjs
+  electron/audio/__tests__/ParakeetSingleSessionLayout2026_08_06.test.mjs \
+  electron/services/__tests__/ManualSystemAudioFallback.test.mjs
 ```
 
 原生音频模块或打包配置发生变化时，再补充：

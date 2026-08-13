@@ -257,6 +257,8 @@ const RU: Record<string, string> = {
 // Chinese — ZH_GENERATED spread first, then hand-authored overrides on any collision.
 const ZH: Record<string, string> = {
     ...ZH_GENERATED,
+    'Start global system audio...': '启动全局系统音频',
+    'Starting global system audio...': '正在启动全局系统音频...',
     'Language': '语言',
     'English': '英语',
     'Russian': '俄语',

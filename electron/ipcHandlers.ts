@@ -8610,6 +8610,10 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('restart-system-audio', async () => {
+    return appState.restartSystemAudioCapture();
+  });
+
   safeHandle('meeting-question-confirm', async (_event, id: string) => {
     return appState.confirmMeetingQuestion(String(id ?? ''));
   });
