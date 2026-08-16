@@ -17,6 +17,7 @@ import dns from "dns"
 import { SystemAudioHealthClassifier } from "./audio/systemAudioHealthClassifier.mjs"
 import { FatalMainProcessCoordinator } from "./utils/fatalMainProcess"
 import { MeetingLifecycleQueue, type MeetingLifecycleState } from "./audio/meetingLifecycleQueue"
+import { MeetingQuestionTrigger } from "./audio/meetingQuestionTrigger"
 import { autoUpdater } from "electron-updater"
 
 // Override global dns.lookup to resolve macOS system resolver issues with api.natively.software
@@ -3057,6 +3058,47 @@ export class AppState {
   private _audioTestStarting = false;               // P2-12: in-flight guard against concurrent calls
   private googleSTT: STTProvider | null = null; // Interviewer
   private googleSTT_User: STTProvider | null = null; // User
+  // Automatic meeting answers are driven only by finalized interviewer/system
+  // audio. The gate is reset for every meeting to avoid cross-session dedupe.
+  private readonly meetingQuestionTrigger = new MeetingQuestionTrigger();
+  private pendingMeetingQuestion: { id: string; text: string; confidence: number; context: string; createdAt: number } | null = null;
+  private static readonly MEETING_QUESTION_CONFIRM_TTL_MS = 20_000;
+
+  private emitMeetingQuestionCandidate(question: string, confidence: number): void {
+    const candidate = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      text: question,
+      confidence,
+      context: this.intelligenceManager.getFormattedContext(180),
+      createdAt: Date.now(),
+    };
+    this.pendingMeetingQuestion = candidate;
+    this.sendToMeetingSurfaces('meeting-question-candidate', candidate);
+  }
+
+  public confirmMeetingQuestion(id: string): Promise<{ success: boolean; error?: string }> {
+    const pending = this.pendingMeetingQuestion;
+    if (!pending || pending.id !== id) {
+      return Promise.resolve({ success: false, error: 'candidate_expired' });
+    }
+    if (Date.now() - pending.createdAt > AppState.MEETING_QUESTION_CONFIRM_TTL_MS) {
+      this.clearPendingMeetingQuestion();
+      return Promise.resolve({ success: false, error: 'candidate_expired' });
+    }
+
+    const question = pending.text.trim();
+    const confidence = pending.confidence;
+    this.clearPendingMeetingQuestion();
+
+    void this.intelligenceManager.handleSuggestionTrigger({
+      context: pending.context,
+      lastQuestion: question,
+      confidence,
+    }).catch((error) => {
+      console.error('[Main] Confirmed meeting answer failed:', error);
+    });
+    return Promise.resolve({ success: true });
+  }
 
   private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
     const sttProvider = 'local-whisper';
@@ -3147,6 +3189,22 @@ export class AppState {
         }
       }
 
+      // Do not auto-submit ordinary meeting narration or microphone speech.
+      // The trigger is conservative and reuses the existing WTA answer stream,
+      // so DeepSeek/Codex configuration and the overlay rendering stay unified.
+      if (
+        segment.isFinal &&
+        speaker === 'interviewer' &&
+        this.meetingQuestionTrigger.accept({
+          speaker,
+          text: segment.text,
+          confidence: segment.confidence,
+          final: segment.isFinal,
+        })
+      ) {
+        const question = segment.text.trim();
+        this.emitMeetingQuestionCandidate(question, segment.confidence);
+      }
     });
 
     // Consecutive failure counter — reset on any successful final transcript
@@ -5374,6 +5432,10 @@ export class AppState {
     return this._meetingLifecycle.start(() => this.startMeetingTransition(metadata));
   }
 
+  public clearPendingMeetingQuestion(): void {
+    this.pendingMeetingQuestion = null;
+  }
+
   /**
    * One structured line per lifecycle boundary. Database availability is
    * included because a closed singleton is invisible at the call site —
@@ -5396,6 +5458,7 @@ export class AppState {
 
   private async startMeetingTransition(metadata?: any): Promise<void> {
     console.log('[Main] Starting Meeting...', metadata);
+    this.meetingQuestionTrigger.reset();
 
     // If a previous endMeeting() is still draining STT in the background, wait
     // for it to finish before we boot a new session — otherwise the BG teardown
@@ -5784,6 +5847,7 @@ export class AppState {
     // "Meeting ongoing" pill reverts to "Start Natively" immediately;
     // trailing transcript finals are still accepted via `_isDraining`.
     this.isMeetingActive = false;
+    this.meetingQuestionTrigger.reset();
     this._meetingGeneration++;
     this._isDraining = true;
     this.broadcastMeetingState();

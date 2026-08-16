@@ -8033,6 +8033,18 @@ export function initializeIpcHandlers(appState: AppState): void {
     return appState.restartSystemAudioCapture();
   });
 
+  safeHandle('meeting-question-confirm', async (_event, id: string) => {
+    return appState.confirmMeetingQuestion(String(id ?? ''));
+  });
+
+  safeHandle('meeting-question-dismiss', async (_event, id: string) => {
+    const pending = (appState as any).pendingMeetingQuestion as { id?: string } | null;
+    if (pending && pending.id === String(id ?? '')) {
+      appState.clearPendingMeetingQuestion();
+    }
+    return { success: true };
+  });
+
   // TEST-TRANSCRIPT INJECTION (deep-run 2 issue 10, 2026-08-01). The all-files
   // stress run could never score a single team-meet transcript question: with
   // no live audio there is NO way to get spoken turns into a session, so every
