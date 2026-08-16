@@ -96,12 +96,15 @@ export function getBoundedOnnxSessionOptions(): OnnxThreadBounds {
 // A small async semaphore + memory floor shared by every local ONNX
 // consumer. Acquired main-side BEFORE posting `init` to a worker —
 // worker_threads have separate JS heaps so the in-memory counter must live
-// in the main process. Default cap: 2 concurrent sessions (Whisper + one
-// other). On a 16GB MacBook Air with 4 native ONNX consumers live
-// simultaneously, the BFC arena can grow into the multi-hundred-MB range
-// and `posix_memalign` traps. The gate is the structural half of the fix
-// for that crash surface; per-session `getBoundedOnnxSessionOptions()`
-// (intra/inter-op = 1) is the conservative half.
+// in the main process. Default cap: 3 concurrent sessions (IntentClassifier
+// + both Whisper STT channels — mic and system audio — each with its own
+// model). The old 2-session cap starved the second Whisper channel: see
+// readMaxConcurrent() below. On a 16GB MacBook Air with 4 native ONNX
+// consumers live simultaneously, the BFC arena can grow into the
+// multi-hundred-MB range and `posix_memalign` traps. The gate is the
+// structural half of the fix for that crash surface; per-session
+// `getBoundedOnnxSessionOptions()` (intra/inter-op = 1) is the conservative
+// half.
 //
 // Refusal policy: the slot release function is async-safe; calling it more
 // than once is a no-op. Acquisition fails OPEN if `os.freemem()` itself
@@ -112,8 +115,8 @@ export type OnnxSlotPriority = 'normal' | 'high';
 
 // The semaphore lives on globalThis, NOT at module scope: this module is
 // inlined into 32 dist bundles (whisper, embedding, reranker, RAG, main), and
-// a per-bundle copy caps sessions at 2 PER COPY — a harness co-loading three
-// ONNX consumers could run six native sessions, exactly the multi-hundred-MB
+// a per-bundle copy caps sessions at 3 PER COPY — a harness co-loading three
+// ONNX consumers could run nine native sessions, exactly the multi-hundred-MB
 // BFC-arena condition this gate exists to prevent. The comment above covers
 // the worker-heap dimension; this covers the bundle dimension.
 interface OnnxSemaphore {
@@ -131,7 +134,17 @@ const _sem: OnnxSemaphore = (() => {
 })();
 
 function readMaxConcurrent(): number {
-    return readIntEnv('NATIVELY_ONNX_MAX_CONCURRENT_SESSIONS', 2);
+    // Default 3: Natively can run up to 3 local ONNX sessions concurrently —
+    // IntentClassifier, plus the two LocalWhisperSTT channels (mic + system
+    // audio) each loading a Whisper model. A cap of 2 starved the second
+    // Whisper channel: IntentClassifier held one slot and the warm worker the
+    // other, so the second STT instance blocked forever in acquireOnnxSlot
+    // and silently dropped every audio segment (no transcript, no error).
+    // tiny.en is ~60MB and large-v3-turbo ~2.4GB, both well within a 16-32GB
+    // machine's memory. The original 2-session cap was tuned for a 16GB
+    // MacBook Air; 3 keeps the BFC-arena headroom while fitting both Whisper
+    // channels + intent classification.
+    return readIntEnv('NATIVELY_ONNX_MAX_CONCURRENT_SESSIONS', 3);
 }
 
 function readMinFreeGB(): number {

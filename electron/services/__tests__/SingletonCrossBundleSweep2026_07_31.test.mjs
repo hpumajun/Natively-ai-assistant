@@ -64,24 +64,32 @@ describe('singleton state is process-wide, not per-bundle (2026-07-31 sweep)', (
   });
 
   test('ONNX semaphore: slots acquired through copy B are counted by copy A', async () => {
-    const [A, B] = twoCopies('electron/utils/onnxThreadConfig.js');
-    // Reset through copy A's test seam; copy B must see the same zeroed state.
-    A.__resetOnnxGateForTests?.();
-    const acquire = B.acquireOnnxSlot ?? null;
-    if (!acquire) return; // export name drifted — identity check below still runs
-    const release1 = await acquire();
-    const release2 = await acquire();
-    // Cap is 2 per PROCESS. If copy A kept its own counters, a third acquire
-    // through A would succeed immediately — the per-copy cap bug.
-    const acquireA = A.acquireOnnxSlot;
-    let thirdResolved = false;
-    const third = acquireA().then((rel) => { thirdResolved = true; return rel; });
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(thirdResolved, false,
-      'copy A granted a 3rd concurrent slot — the semaphore is per-bundle again (cap 2/copy)');
-    release1(); release2();
-    const relThird = await third;
-    relThird();
+    // Pin the cap to 2 for this test so the assertion is about cross-bundle
+    // sharing, not the production default (now 3 to fit both Whisper STT
+    // channels + IntentClassifier).
+    process.env.NATIVELY_ONNX_MAX_CONCURRENT_SESSIONS = '2';
+    try {
+      const [A, B] = twoCopies('electron/utils/onnxThreadConfig.js');
+      // Reset through copy A's test seam; copy B must see the same zeroed state.
+      A.__resetOnnxGateForTests?.();
+      const acquire = B.acquireOnnxSlot ?? null;
+      if (!acquire) return; // export name drifted — identity check below still runs
+      const release1 = await acquire();
+      const release2 = await acquire();
+      // Cap is pinned to 2. If copy A kept its own counters, a third acquire
+      // through A would succeed immediately — the per-copy cap bug.
+      const acquireA = A.acquireOnnxSlot;
+      let thirdResolved = false;
+      const third = acquireA().then((rel) => { thirdResolved = true; return rel; });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(thirdResolved, false,
+        'copy A granted a 3rd concurrent slot — the semaphore is per-bundle again (cap 2/copy)');
+      release1(); release2();
+      const relThird = await third;
+      relThird();
+    } finally {
+      delete process.env.NATIVELY_ONNX_MAX_CONCURRENT_SESSIONS;
+    }
   });
 
   test('legacy-trace: a turn recorded through copy B is visible in copy A\'s sink', () => {
