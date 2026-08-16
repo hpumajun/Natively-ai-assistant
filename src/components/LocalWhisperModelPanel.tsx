@@ -585,7 +585,16 @@ export function LocalWhisperModelPanel() {
                                 key="system"
                                 className="min-w-0"
                                 style={{
-                                    overflow: 'hidden',
+                                    // overflow-X ONLY, and as `clip` rather than `hidden`: this
+                                    // column animates its width, so horizontal clipping is
+                                    // load-bearing (the truncated label must not paint past the
+                                    // closing edge), but `hidden` on the shorthand clips BOTH
+                                    // axes — and the System Audio Model dropdown is an absolute
+                                    // descendant that opens BELOW this box, so it was entirely
+                                    // cut off and the select could never switch models. `clip`
+                                    // still clips the x axis but lets y stay `visible`, so the
+                                    // dropdown paints normally.
+                                    overflowX: 'clip',
                                     // flexBasis 0 is what makes the split exactly 50/50. The
                                     // sibling is `flex-1` — i.e. `flex: 1 1 0%` — so it sizes
                                     // purely from grow. Leaving this one at the default
