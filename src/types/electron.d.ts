@@ -234,9 +234,6 @@ export interface ElectronAPI {
   // Native Audio Service Events
   onNativeAudioTranscript: (callback: (transcript: { speaker: string; text: string; final: boolean }) => void) => () => void
   onNativeAudioSuggestion: (callback: (suggestion: { context: string; lastQuestion: string; confidence: number }) => void) => () => void
-  onMeetingQuestionCandidate: (callback: (candidate: { id: string; text: string; confidence: number; createdAt: number }) => void) => () => void
-  confirmMeetingQuestion: (id: string) => Promise<{ success: boolean; error?: string }>
-  dismissMeetingQuestion: (id: string) => Promise<{ success: boolean; error?: string }>
   onNativeAudioConnected: (callback: () => void) => () => void
   onNativeAudioDisconnected: (callback: () => void) => () => void
   onSuggestionGenerated: (callback: (data: { question: string; suggestion: string; confidence: number }) => void) => () => void

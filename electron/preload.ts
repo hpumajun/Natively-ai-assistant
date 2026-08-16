@@ -301,11 +301,6 @@ interface ElectronAPI {
   onNativeAudioSuggestion: (
     callback: (suggestion: { context: string; lastQuestion: string; confidence: number }) => void,
   ) => () => void;
-  onMeetingQuestionCandidate: (
-    callback: (candidate: { id: string; text: string; confidence: number; createdAt: number }) => void,
-  ) => () => void;
-  confirmMeetingQuestion: (id: string) => Promise<{ success: boolean; error?: string }>;
-  dismissMeetingQuestion: (id: string) => Promise<{ success: boolean; error?: string }>;
   onNativeAudioConnected: (callback: () => void) => () => void;
   onNativeAudioDisconnected: (callback: () => void) => () => void;
   onSuggestionGenerated: (
@@ -1565,19 +1560,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('native-audio-suggestion', subscription);
     };
   },
-  onMeetingQuestionCandidate: (
-    callback: (candidate: { id: string; text: string; confidence: number; createdAt: number }) => void,
-  ) => {
-    const subscription = (_: any, data: any) => callback(data);
-    ipcRenderer.on('meeting-question-candidate', subscription);
-    return () => {
-      ipcRenderer.removeListener('meeting-question-candidate', subscription);
-    };
-  },
-  confirmMeetingQuestion: (id: string) =>
-    ipcRenderer.invoke('meeting-question-confirm', id),
-  dismissMeetingQuestion: (id: string) =>
-    ipcRenderer.invoke('meeting-question-dismiss', id),
   onNativeAudioConnected: (callback: () => void) => {
     const subscription = () => callback();
     ipcRenderer.on('native-audio-connected', subscription);
