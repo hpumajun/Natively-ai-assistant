@@ -7529,6 +7529,17 @@ async function initializeApp() {
     console.warn('[Init] ModesManager.ensureSeeded threw (non-fatal):', err);
   }
 
+  // Force the interviewer-role preset mode active on every launch so interviewer
+  // questions are answered from the candidate persona + local context (customContext)
+  // rather than the blank General default. Non-fatal: app still starts without it.
+  try {
+    const { ensureInterviewerPreset } = require('./services/interviewerPreset');
+    const { ModesManager } = require('./services/ModesManager');
+    ensureInterviewerPreset(ModesManager.getInstance());
+  } catch (err) {
+    console.warn('[Init] ensureInterviewerPreset failed (non-fatal):', err);
+  }
+
   // Initialize IPC handlers before window creation
   initializeIpcHandlers(appState)
 
