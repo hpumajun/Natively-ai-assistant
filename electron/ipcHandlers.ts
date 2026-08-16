@@ -9,7 +9,6 @@ import { AudioDevices } from './audio/AudioDevices';
 import { DatabaseManager } from './db/DatabaseManager'; // Import Database Manager
 import { AppState } from './main';
 import { CodexCliService, isCodexAuthError } from './services/CodexCliService';
-import { describeServiceAccountRejection } from './services/googleServiceAccount';
 import { PhoneMirrorService } from './services/PhoneMirrorService';
 import { sanitizeContextEnvelope } from './services/browser-context/sanitize';
 import { formatEnvelopeForPrompt } from './services/browser-context/formatEnvelopeForPrompt';
@@ -868,7 +867,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('finalize-mic-stt', async () => {
-    appState.finalizeMicSTT();
+    await appState.finalizeMicSTT();
   });
 
   // IPC handler for analyzing image from file path
@@ -6531,7 +6530,6 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const cm = CredentialsManager.getInstance();
-      const prevSttProvider = cm.getSttProvider();
       cm.setNativelyApiKey(apiKey);
 
       // Update LLMHelper immediately (same pattern as other provider keys)
@@ -6544,25 +6542,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       llmHelper.setModel(defaultModel, providers);
       appState.broadcast('model-changed', defaultModel);
 
-      // If setNativelyApiKey auto-promoted the STT provider to 'natively', reconfigure
-      // the audio pipeline immediately — without this, the in-memory pipeline still uses
-      // the old STT provider (e.g. Google) until the app restarts.
-      const newSttProvider = cm.getSttProvider();
-      if (newSttProvider !== prevSttProvider) {
-        console.log(
-          `[IPC] set-natively-api-key: STT provider changed ${prevSttProvider} → ${newSttProvider}, reconfiguring pipeline`,
-        );
-        await appState.reconfigureSttProvider();
-      }
-
-      // Refresh any open settings UI. The Natively-key flow mutates the STT
-      // provider and default model server-side (CredentialsManager.setNativelyApiKey
-      // auto-promotes/reverts both). The SettingsOverlay STT dropdown re-reads
-      // credentials only on the 'credentials-changed' event, so without this
-      // broadcast the dropdown shows a stale provider after a key save/clear.
-      // (Previously this refresh came transitively from the renderer's extra
-      // setSttProvider() call, which we removed to kill the double-reconfigure
-      // race — so the broadcast now has to happen here, at the source of truth.)
+      // The Natively key no longer influences the STT provider (cloud STT was
+      // removed — STT is always local Whisper), so no pipeline reconfigure is
+      // needed here. Broadcast anyway so any open settings UI refreshes.
       broadcastCredentialsChanged();
 
       // Auto-activate Natively Pro for pro/max/ultra API plans.
@@ -7200,29 +7182,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         litellmBaseURL: creds.litellmBaseURL || null,
         litellmMaxTokens: creds.litellmMaxTokens || null,
         hasNativelyKey: hasKey(creds.nativelyApiKey),
-        googleServiceAccountPath: creds.googleServiceAccountPath || null,
-        sttProvider: creds.sttProvider || 'none',
-        groqSttModel: creds.groqSttModel || 'whisper-large-v3-turbo',
-        hasSttGroqKey: hasKey(creds.groqSttApiKey),
-        hasSttOpenaiKey: hasKey(creds.openAiSttApiKey),
-        hasDeepgramKey: hasKey(creds.deepgramApiKey),
-        hasElevenLabsKey: hasKey(creds.elevenLabsApiKey),
-        hasAzureKey: hasKey(creds.azureApiKey),
-        azureRegion: creds.azureRegion || 'eastus',
-        hasIbmWatsonKey: hasKey(creds.ibmWatsonApiKey),
-        ibmWatsonRegion: creds.ibmWatsonRegion || 'us-south',
-        hasSonioxKey: hasKey(creds.sonioxApiKey),
-        // STT key values — returned so the settings UI can pre-populate input fields.
-        // SECURITY FIX (P0): Return masked keys only, never raw API keys.
-        // The hasSttGroqKey boolean tells UI if key exists — no raw key needed.
-        sttGroqKey: creds.groqSttApiKey ? `sk-...${creds.groqSttApiKey.slice(-4)}` : '',
-        sttOpenaiKey: creds.openAiSttApiKey ? `sk-...${creds.openAiSttApiKey.slice(-4)}` : '',
-        sttDeepgramKey: creds.deepgramApiKey ? `sk-...${creds.deepgramApiKey.slice(-4)}` : '',
-        sttElevenLabsKey: creds.elevenLabsApiKey ? `sk-...${creds.elevenLabsApiKey.slice(-4)}` : '',
-        sttAzureKey: creds.azureApiKey ? `sk-...${creds.azureApiKey.slice(-4)}` : '',
-        sttIbmKey: creds.ibmWatsonApiKey ? `sk-...${creds.ibmWatsonApiKey.slice(-4)}` : '',
-        sttSonioxKey: creds.sonioxApiKey ? `sk-...${creds.sonioxApiKey.slice(-4)}` : '',
-        openAiSttBaseUrl: creds.openAiSttBaseUrl || '',
+        sttProvider: 'local-whisper',
         hasTavilyKey: hasKey(creds.tavilyApiKey),
         // Dynamic Model Discovery - preferred models
         geminiPreferredModel: creds.geminiPreferredModel || undefined,
@@ -7247,26 +7207,8 @@ export function initializeIpcHandlers(appState: AppState): void {
         litellmBaseURL: null,
         litellmMaxTokens: null,
         hasNativelyKey: false,
-        googleServiceAccountPath: null,
-        sttProvider: 'none',
-        groqSttModel: 'whisper-large-v3-turbo',
-        hasSttGroqKey: false,
-        hasSttOpenaiKey: false,
-        hasDeepgramKey: false,
-        hasElevenLabsKey: false,
-        hasAzureKey: false,
-        azureRegion: 'eastus',
-        hasIbmWatsonKey: false,
-        ibmWatsonRegion: 'us-south',
-        hasSonioxKey: false,
+        sttProvider: 'local-whisper',
         hasTavilyKey: false,
-        sttGroqKey: '',
-        sttOpenaiKey: '',
-        sttDeepgramKey: '',
-        sttElevenLabsKey: '',
-        sttAzureKey: '',
-        sttIbmKey: '',
-        sttSonioxKey: '',
       };
     }
   });
@@ -7337,551 +7279,28 @@ export function initializeIpcHandlers(appState: AppState): void {
   );
 
   // ==========================================
-  // STT Provider Management Handlers
+  // STT Provider Management
   // ==========================================
-
-  safeHandle(
-    'set-stt-provider',
-    async (
-      _,
-      provider:
-        | 'none'
-        | 'google'
-        | 'groq'
-        | 'openai'
-        | 'deepgram'
-        | 'elevenlabs'
-        | 'azure'
-        | 'ibmwatson'
-        | 'soniox'
-        | 'natively'
-        | 'local-whisper',
-    ) => {
-      try {
-        const { CredentialsManager } = require('./services/CredentialsManager');
-        const persisted = CredentialsManager.getInstance().setSttProvider(provider);
-
-        // Branch on the real write result (mirrors the STT-key pattern at
-        // sttKeyPersistenceWarning). Without this, a disk-full/EACCES on the
-        // provider-save would silently leave the user on the previous provider
-        // after restart — same false-Saved bug class f2dc18c closed for keys.
-        if (!persisted) {
-          CredentialsManager.getInstance().emitStorageStatusDiagnostic('stt_save_failed');
-          return { success: false, error: sttPersistError };
-        }
-
-        // Reconfigure the audio pipeline to use the new STT provider
-        await appState.reconfigureSttProvider();
-
-        // Notify all windows so the settings UI reflects the change immediately
-        BrowserWindow.getAllWindows().forEach((win) => {
-          if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-        });
-
-        return { success: true };
-      } catch (error: any) {
-        console.error('Error setting STT provider:', error);
-        return { success: false, error: error.message };
-      }
-    },
-  );
+  // Cloud STT providers were removed — STT is fixed to the local Whisper
+  // provider, so the provider-picker and cloud key/region handlers no longer
+  // exist. `get-stt-provider` is kept for renderer compatibility and always
+  // reports the only remaining provider.
 
   safeHandle('get-stt-provider', async () => {
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       return CredentialsManager.getInstance().getSttProvider();
     } catch (error: any) {
-      return 'none';
+      return 'local-whisper';
     }
   });
 
-  // Shared guard for STT key saves. Keys persist via the OS keyring or, when that is
-  // unavailable, an app-managed encrypted fallback. The setter returns whether the
-  // write ACTUALLY reached disk — we branch on that real result, NOT on a capability
-  // probe like isPersistenceAvailable() (which is almost always true and cannot see a
-  // disk-full / EACCES / read-only write failure). Branching on the real write result
-  // is what closes the "false Saved → key gone on restart" bug class for good. Only
-  // flagged when a non-empty key was provided (clearing has nothing to persist).
-  const sttPersistError =
-    'Could not save your API key to disk — it will work this session but will not survive a restart. Check that the app has permission to write its data folder.';
-  const sttKeyPersistenceWarning = (apiKey: string, persisted: boolean): { success: false; error: string } | null => {
-    if (apiKey && apiKey.trim().length > 0 && !persisted) {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      // Correlate the actual save failure with the environment (platform /
-      // linux storage backend / packaged) so we can tell the expected
-      // no-keyring case from a signing regression. Metadata only, never the key.
-      CredentialsManager.getInstance().emitStorageStatusDiagnostic('stt_save_failed');
-      return { success: false, error: sttPersistError };
-    }
-    return null;
-  };
-
-  safeHandle('set-groq-stt-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setGroqSttApiKey(apiKey);
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving Groq STT API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-openai-stt-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setOpenAiSttApiKey(apiKey);
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving OpenAI STT API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-openai-stt-base-url', async (_, url: string) => {
-    try {
-      // SSRF guard: the base URL is later used as the host of the STT upload,
-      // which carries the user's OpenAI key. Reject loopback/private/non-HTTPS
-      // targets before persisting. Empty clears back to api.openai.com.
-      const { validateSttBaseUrl } = require('./utils/curlUtils');
-      const urlCheck = validateSttBaseUrl(url);
-      if (!urlCheck.isValid) {
-        console.warn('[IPC] Blocked set-openai-stt-base-url', { reason: urlCheck.reason });
-        return { success: false, error: `Invalid STT base URL: ${urlCheck.reason}` };
-      }
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      CredentialsManager.getInstance().setOpenAiSttBaseUrl(url);
-      // Reconfigure the active pipeline so the new endpoint is used immediately,
-      // matching the behavior of azure/ibmwatson region setters.
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return { success: true };
-    } catch (error: any) {
-      console.error('Error saving OpenAI STT base URL:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-deepgram-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setDeepgramApiKey(apiKey);
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving Deepgram API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-groq-stt-model', async (_, model: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      CredentialsManager.getInstance().setGroqSttModel(model);
-
-      // Reconfigure the audio pipeline to use the new model
-      await appState.reconfigureSttProvider();
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Error setting Groq STT model:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-elevenlabs-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setElevenLabsApiKey(apiKey);
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving ElevenLabs API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-azure-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setAzureApiKey(apiKey);
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving Azure API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-azure-region', async (_, region: string) => {
-    try {
-      // SSRF guard: region is interpolated into the Azure STT hostname
-      // (`https://${region}.stt.speech.microsoft.com/...`). Only accept the
-      // real region-slug shape so a renderer cannot redirect the key-bearing
-      // request to an arbitrary host.
-      const { isValidSttRegion } = require('./utils/curlUtils');
-      if (!isValidSttRegion(region)) {
-        console.warn('[IPC] Blocked set-azure-region: invalid region shape');
-        return { success: false, error: 'Invalid Azure region' };
-      }
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      CredentialsManager.getInstance().setAzureRegion(region);
-
-      // Reconfigure the pipeline since region changes the endpoint URL
-      await appState.reconfigureSttProvider();
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Error setting Azure region:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-ibmwatson-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setIbmWatsonApiKey(apiKey);
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving IBM Watson API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-soniox-api-key', async (_, apiKey: string) => {
-    try {
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      const persisted = CredentialsManager.getInstance().setSonioxApiKey(apiKey);
-      // Reconfigure the active pipeline so a key saved after provider selection
-      // is picked up immediately (without this, the pipeline stays on the GoogleSTT
-      // fallback that was chosen when reconfigure ran before the key was entered).
-      await appState.reconfigureSttProvider();
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send('credentials-changed');
-      });
-      return sttKeyPersistenceWarning(apiKey, persisted) ?? { success: true };
-    } catch (error: any) {
-      console.error('Error saving Soniox API key:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  safeHandle('set-ibmwatson-region', async (_, region: string) => {
-    try {
-      // SSRF guard: region is interpolated into the IBM Watson STT hostname
-      // (`https://api.${region}.speech-to-text.watson.cloud.ibm.com/...`).
-      const { isValidSttRegion } = require('./utils/curlUtils');
-      if (!isValidSttRegion(region)) {
-        console.warn('[IPC] Blocked set-ibmwatson-region: invalid region shape');
-        return { success: false, error: 'Invalid IBM Watson region' };
-      }
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      CredentialsManager.getInstance().setIbmWatsonRegion(region);
-
-      // Reconfigure the pipeline since region changes the endpoint URL
-      await appState.reconfigureSttProvider();
-
-      return { success: true };
-    } catch (error: any) {
-      console.error('Error setting IBM Watson region:', error);
-      return { success: false, error: error.message };
-    }
-  });
-
-  // Helper to sanitize error messages (remove API key references)
+  // Helper to sanitize error messages (remove API key references). Shared by
+  // the LLM connection test below.
   const sanitizeErrorMessage = (msg: string): string => {
     // Remove patterns like ": sk-***...***" or ": sdasdada***...dwwC"
     return msg.replace(/:\s*[a-zA-Z0-9*]+\*+[a-zA-Z0-9*]+\.?$/g, '').trim();
   };
-
-  // Sentinel the renderer sends when the input field is empty post-restart (after
-  // the #318 fix intentionally stopped pre-populating masked values). Resolving
-  // here — NOT in the renderer — means the raw key never round-trips back into
-  // renderer state, so the masked-key regression cannot recur.
-  const { USE_STORED_KEY_SENTINEL, resolveSttTestKey } = require('./services/CredentialsManager');
-  const { isValidSttRegion } = require('./utils/curlUtils');
-
-  safeHandle(
-    'test-stt-connection',
-    async (
-      _,
-      provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox',
-      apiKey: string,
-      region?: string,
-    ) => {
-      console.log(`[IPC] Received test - stt - connection request for provider: ${provider} `);
-      try {
-        // Resolve the sentinel to the persisted key at call time. Pure helper —
-        // unit-tested independently. If no key is on disk (or the renderer
-        // mistakenly sent the sentinel for a provider that doesn't store a
-        // key), the helper returns the clean error to forward to the renderer.
-        const resolved = resolveSttTestKey(provider, apiKey);
-        if (!resolved.ok) {
-          return { success: false, error: resolved.error };
-        }
-        apiKey = resolved.apiKey;
-
-        // SSRF guard (defense in depth): for azure/ibmwatson the region param is
-        // interpolated into the endpoint hostname below. Reject anything that is
-        // not a real region slug before building the URL, mirroring the
-        // set-*-region setters.
-        if ((provider === 'azure' || provider === 'ibmwatson') && !isValidSttRegion(region)) {
-          return { success: false, error: 'Invalid region' };
-        }
-
-        if (provider === 'deepgram') {
-          const WebSocket = require('ws');
-          const token = apiKey.trim();
-          return await new Promise<{ success: boolean; error?: string }>((resolve) => {
-            const url =
-              'wss://api.deepgram.com/v1/listen?model=nova-2&encoding=linear16&sample_rate=16000&channels=1';
-            const ws = new WebSocket(url, {
-              headers: { Authorization: `Token ${token}` },
-            });
-
-            const timeout = setTimeout(() => {
-              ws.close();
-              console.error('[IPC] Deepgram test failed: Connection timed out');
-              resolve({ success: false, error: 'Connection timed out' });
-            }, 15000);
-
-            ws.on('open', () => {
-              clearTimeout(timeout);
-              try {
-                ws.send(JSON.stringify({ type: 'CloseStream' }));
-              } catch {}
-              ws.close();
-              resolve({ success: true });
-            });
-
-            ws.on('unexpected-response', (request: any, response: any) => {
-              clearTimeout(timeout);
-              const status = response.statusCode;
-              let body = '';
-              response.on('data', (chunk: Buffer) => {
-                body += chunk.toString();
-              });
-              response.on('end', () => {
-                const errMsg = `Unexpected server response: ${status} - ${body}`;
-                console.error(`[IPC] Deepgram test failed: ${errMsg}`);
-                resolve({ success: false, error: errMsg });
-              });
-            });
-
-            ws.on('error', (err: any) => {
-              clearTimeout(timeout);
-              console.error(`[IPC] Deepgram test error: ${err.message}`);
-              resolve({ success: false, error: err.message || 'Connection failed' });
-            });
-          });
-        }
-
-        if (provider === 'soniox') {
-          // Test Soniox via WebSocket connection.
-          // With a valid key, Soniox accepts the config and then silently waits for audio —
-          // it never sends a response message. With an invalid key it immediately sends an
-          // error message and closes. So the strategy is:
-          //   • If we receive an error message → fail
-          //   • If the connection errors at the WS level → fail
-          //   • If 2.5 s pass after sending the config with no error → success
-          const WebSocket = require('ws');
-          return await new Promise<{ success: boolean; error?: string }>((resolve) => {
-            let resolved = false;
-            const done = (result: { success: boolean; error?: string }) => {
-              if (resolved) return;
-              resolved = true;
-              try {
-                ws.close();
-              } catch {}
-              resolve(result);
-            };
-
-            const ws = new WebSocket('wss://stt-rt.soniox.com/transcribe-websocket');
-
-            // Hard connect timeout — server unreachable
-            const connectTimeout = setTimeout(() => {
-              done({ success: false, error: 'Connection timed out' });
-            }, 10000);
-
-            ws.on('open', () => {
-              clearTimeout(connectTimeout);
-              ws.send(
-                JSON.stringify({
-                  api_key: apiKey,
-                  model: 'stt-rt-v5',
-                  audio_format: 'pcm_s16le',
-                  sample_rate: 16000,
-                  num_channels: 1,
-                }),
-              );
-              // Give Soniox 2.5 s to reject the key; silence means the key is valid
-              setTimeout(() => done({ success: true }), 2500);
-            });
-
-            ws.on('message', (msg: any) => {
-              try {
-                const res = JSON.parse(msg.toString());
-                if (res.error_code) {
-                  done({ success: false, error: `${res.error_code}: ${res.error_message}` });
-                }
-                // Non-error message is unexpected but treat as success
-              } catch {
-                // Unparseable message — treat as success
-              }
-            });
-
-            ws.on('error', (err: any) => {
-              clearTimeout(connectTimeout);
-              done({ success: false, error: err.message || 'Connection failed' });
-            });
-
-            ws.on('close', (code: number) => {
-              // Abnormal close before we resolved means the server rejected us
-              if (!resolved && code !== 1000) {
-                done({ success: false, error: `Server closed connection (code ${code})` });
-              }
-            });
-          });
-        }
-
-        const axios = require('axios');
-        const FormData = require('form-data');
-
-        // Generate a tiny silent WAV (0.5s of silence at 16kHz mono 16-bit)
-        const numSamples = 8000;
-        const pcmData = Buffer.alloc(numSamples * 2);
-        const wavHeader = Buffer.alloc(44);
-        wavHeader.write('RIFF', 0);
-        wavHeader.writeUInt32LE(36 + pcmData.length, 4);
-        wavHeader.write('WAVE', 8);
-        wavHeader.write('fmt ', 12);
-        wavHeader.writeUInt32LE(16, 16);
-        wavHeader.writeUInt16LE(1, 20);
-        wavHeader.writeUInt16LE(1, 22);
-        wavHeader.writeUInt32LE(16000, 24);
-        wavHeader.writeUInt32LE(32000, 28);
-        wavHeader.writeUInt16LE(2, 32);
-        wavHeader.writeUInt16LE(16, 34);
-        wavHeader.write('data', 36);
-        wavHeader.writeUInt32LE(pcmData.length, 40);
-        const testWav = Buffer.concat([wavHeader, pcmData]);
-
-        if (provider === 'elevenlabs') {
-          // ElevenLabs: Use /v1/voices to validate the API key (minimal scope required).
-          // Scoped keys may lack speech_to_text or user_read but still be usable once permissions are added.
-          try {
-            await axios.get('https://api.elevenlabs.io/v1/voices', {
-              headers: { 'xi-api-key': apiKey },
-              timeout: 10000,
-            });
-          } catch (elErr: any) {
-            const elStatus = elErr?.response?.data?.detail?.status;
-            // If the error is "invalid_api_key", the key itself is wrong — fail.
-            // Any other error (missing permission, etc.) means the key IS valid, just possibly scoped.
-            if (elStatus === 'invalid_api_key') {
-              throw elErr;
-            }
-            // Key is valid but scoped — pass with a warning
-            console.log(
-              '[IPC] ElevenLabs key is valid but may have restricted scopes. Saving key.',
-            );
-          }
-        } else if (provider === 'azure') {
-          // Azure: raw binary with subscription key
-          const azureRegion = region || 'eastus';
-          await axios.post(
-            `https://${azureRegion}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=en-US`,
-            testWav,
-            {
-              headers: { 'Ocp-Apim-Subscription-Key': apiKey, 'Content-Type': 'audio/wav' },
-              timeout: 15000,
-            },
-          );
-        } else if (provider === 'ibmwatson') {
-          // IBM Watson: raw binary with Basic auth
-          const ibmRegion = region || 'us-south';
-          await axios.post(
-            `https://api.${ibmRegion}.speech-to-text.watson.cloud.ibm.com/v1/recognize`,
-            testWav,
-            {
-              headers: {
-                Authorization: `Basic ${Buffer.from(`apikey:${apiKey}`).toString('base64')}`,
-                'Content-Type': 'audio/wav',
-              },
-              timeout: 15000,
-            },
-          );
-        } else {
-          // Groq / OpenAI: multipart FormData
-          let openAiEndpoint = 'https://api.openai.com/v1/audio/transcriptions';
-          if (provider === 'openai') {
-            // If a custom OpenAI-compatible base URL is configured, test against it.
-            const { CredentialsManager } = require('./services/CredentialsManager');
-            const customBase = (
-              CredentialsManager.getInstance().getOpenAiSttBaseUrl() || ''
-            ).trim();
-            if (customBase) {
-              const trimmed = customBase.replace(/\/+$/, '');
-              openAiEndpoint = /\/v\d+$/.test(trimmed)
-                ? `${trimmed}/audio/transcriptions`
-                : `${trimmed}/v1/audio/transcriptions`;
-            }
-          }
-          const endpoint =
-            provider === 'groq'
-              ? 'https://api.groq.com/openai/v1/audio/transcriptions'
-              : openAiEndpoint;
-          const model = provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1';
-
-          const form = new FormData();
-          form.append('file', testWav, { filename: 'test.wav', contentType: 'audio/wav' });
-          form.append('model', model);
-
-          await axios.post(endpoint, form, {
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              ...form.getHeaders(),
-            },
-            timeout: 15000,
-          });
-        }
-
-        return { success: true };
-      } catch (error: any) {
-        const respData = error?.response?.data;
-        const rawMsg =
-          respData?.error?.message ||
-          respData?.detail?.message ||
-          respData?.message ||
-          error.message ||
-          'Connection failed';
-        const msg = sanitizeErrorMessage(rawMsg);
-        console.error('STT connection test failed:', msg);
-        return { success: false, error: msg };
-      }
-    },
-  );
 
   // ==========================================
   // Local Whisper STT Handlers
@@ -9683,47 +9102,6 @@ export function initializeIpcHandlers(appState: AppState): void {
         suffix: manager.getActiveModeSystemPromptSuffix(),
       };
     } catch (error: any) {
-      return { success: false, error: error.message };
-    }
-  });
-
-  // Service Account Selection
-  safeHandle('select-service-account', async () => {
-    try {
-      const result: any = await dialog.showOpenDialog({
-        properties: ['openFile'],
-        filters: [{ name: 'JSON', extensions: ['json'] }],
-      });
-
-      if (result.canceled || result.filePaths.length === 0) {
-        return { success: false, cancelled: true };
-      }
-
-      const filePath = result.filePaths[0];
-
-      // Update backend state immediately. Persist ONLY if the file validated —
-      // storing an unusable path is what produced the ENOENT crash loop, since
-      // the failure surfaces later from inside the Speech SDK.
-      const verdict = appState.updateGoogleCredentials(filePath);
-      if (!verdict.usable) {
-        return { success: false, error: describeServiceAccountRejection(verdict.reason) };
-      }
-
-      // Persist the path for future sessions. setGoogleServiceAccountPath
-      // returns whether the write reached disk — reporting success on a failed
-      // write would show the filename as saved and lose it on restart.
-      const { CredentialsManager } = require('./services/CredentialsManager');
-      if (!CredentialsManager.getInstance().setGoogleServiceAccountPath(filePath)) {
-        return {
-          success: false,
-          error: 'The key file is valid, but saving it failed. It will work until you quit. '
-            + 'Check that the app can write to its data folder, then try again.',
-        };
-      }
-
-      return { success: true, path: filePath };
-    } catch (error: any) {
-      console.error('Error selecting service account:', error);
       return { success: false, error: error.message };
     }
   });

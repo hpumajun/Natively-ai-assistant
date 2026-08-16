@@ -87,19 +87,18 @@ function freshManager(env) {
   return cm;
 }
 
-const SECRET = 'dg-LIVE-SENTINEL-issue322-abc123XYZ';
+const SECRET = 'nv-LIVE-SENTINEL-issue322-abc123XYZ';
 const encPath = (env) => path.join(env.userData, 'credentials.enc');
 
 test('macOS keyring AVAILABLE: STT key survives save → close → reopen (sanity)', () => {
   const env = makeEnv();
 
   const cm = freshManager(env);
-  const persisted = cm.setDeepgramApiKey(SECRET);
-  assert.equal(persisted, true, 'keyring save must report success');
+  cm.setNativelyApiKey(SECRET);
   assert.ok(fs.existsSync(encPath(env)), 'keyring file written');
 
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), SECRET, 'STT key must survive a normal restart');
+  assert.equal(cm2.getNativelyApiKey(), SECRET, 'secret must survive a normal restart');
 });
 
 test('REPRO: a save during a keychain-decrypt-FAILED session must not permanently destroy the stored key', () => {
@@ -107,14 +106,14 @@ test('REPRO: a save during a keychain-decrypt-FAILED session must not permanentl
 
   // 1) User pastes the key, it connects, saved under a readable keychain.
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
-  assert.equal(cm.getDeepgramApiKey(), SECRET);
+  cm.setNativelyApiKey(SECRET);
+  assert.equal(cm.getNativelyApiKey(), SECRET);
 
   // 2) Reopen while the keychain is momentarily unreadable (ACL prompt denied, or a
   //    signing-context mismatch after a signed update / pre-v2.7 migration). decryptString throws.
   env.state.decryptShouldThrow = true;
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), undefined, 'this session cannot read the key (expected)');
+  assert.equal(cm2.getNativelyApiKey(), undefined, 'this session cannot read the key (expected)');
 
   // 3) Something writes credentials during this failed session (any setter / startup
   //    reconfigure / self-heal that calls saveCredentials while creds are empty).
@@ -126,7 +125,7 @@ test('REPRO: a save during a keychain-decrypt-FAILED session must not permanentl
   // 4) Keychain readable again next launch — the key MUST still be recoverable.
   env.state.decryptShouldThrow = false;
   const cm3 = freshManager(env);
-  assert.equal(cm3.getDeepgramApiKey(), SECRET,
+  assert.equal(cm3.getNativelyApiKey(), SECRET,
     'key must survive a transient keychain failure — an empty-state save must not clobber it');
 });
 
@@ -135,7 +134,7 @@ test('wasExistingStoreUnreadable() reports true ONLY during an undecryptable-sto
 
   // Healthy first run with a saved key → not unreadable.
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
   assert.equal(cm.wasExistingStoreUnreadable(), false, 'a clean save is not an unreadable store');
 
   // Reopen while the keychain can't decrypt → flag must be true so startup self-heals
@@ -147,35 +146,35 @@ test('wasExistingStoreUnreadable() reports true ONLY during an undecryptable-sto
   // Healthy launch again → real data loads, flag clears.
   env.state.decryptShouldThrow = false;
   const cm3 = freshManager(env);
-  assert.equal(cm3.getDeepgramApiKey(), SECRET);
+  assert.equal(cm3.getNativelyApiKey(), SECRET);
   assert.equal(cm3.wasExistingStoreUnreadable(), false, 'a successful load clears the flag');
 });
 
 test('REPRO (side door): a single-field auto-populate during an unreadable session must not clobber the store', () => {
-  // This models the main.ts startup self-heal that persists GOOGLE_APPLICATION_CREDENTIALS.
-  // It calls a PUBLIC single-field setter (setGoogleServiceAccountPath) — which makes creds
-  // non-empty, so saveCredentials()'s empty-set guard does NOT fire. The protection has to
-  // live at the CALL SITE via wasExistingStoreUnreadable(); this test asserts that contract:
-  // an auto-heal that respects the flag leaves the recoverable store intact.
+  // This models any startup self-heal that persists a single credential field.
+  // A PUBLIC single-field setter makes creds non-empty, so saveCredentials()'s
+  // empty-set guard does NOT fire. The protection has to live at the CALL SITE
+  // via wasExistingStoreUnreadable(); this test asserts that contract: an
+  // auto-heal that respects the flag leaves the recoverable store intact.
   const env = makeEnv();
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
 
   env.state.decryptShouldThrow = true;
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), undefined, 'unreadable this session (expected)');
+  assert.equal(cm2.getNativelyApiKey(), undefined, 'unreadable this session (expected)');
 
   // The fixed call site checks the flag before persisting. Emulate that guarded self-heal:
   if (!cm2.wasExistingStoreUnreadable()) {
-    cm2.setGoogleServiceAccountPath('/some/env/service-account.json');
+    cm2.setTavilyApiKey('tvly-self-heal-demo-key');
   }
   // (If the guard were missing and we called the setter unconditionally, the next launch
   //  would lose SECRET — that is the bug this test pins shut.)
 
   env.state.decryptShouldThrow = false;
   const cm3 = freshManager(env);
-  assert.equal(cm3.getDeepgramApiKey(), SECRET,
+  assert.equal(cm3.getNativelyApiKey(), SECRET,
     'a flag-respecting auto-heal must not overwrite the still-recoverable store');
 });
 
@@ -197,7 +196,7 @@ test('REPRO (side door 2): PhoneMirror ext-token mint during an unreadable sessi
   const env = makeEnv();
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
 
   env.state.decryptShouldThrow = true;
   const cm2 = freshManager(env);
@@ -211,7 +210,7 @@ test('REPRO (side door 2): PhoneMirror ext-token mint during an unreadable sessi
 
   env.state.decryptShouldThrow = false;
   const cm3 = freshManager(env);
-  assert.equal(cm3.getDeepgramApiKey(), SECRET,
+  assert.equal(cm3.getNativelyApiKey(), SECRET,
     'a flag-respecting ext-token mint must not overwrite the still-recoverable store');
 });
 
@@ -226,7 +225,7 @@ test('TRANSIENT: ≤2 decrypt failures do NOT trigger re-entry, then a healthy l
   const env = makeEnv();
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
   assert.equal(cm.needsCredentialReentry(), false);
 
   // Two failing cold starts (below the threshold of 3).
@@ -239,7 +238,7 @@ test('TRANSIENT: ≤2 decrypt failures do NOT trigger re-entry, then a healthy l
   // The keychain recovers on the 3rd launch (it was a transient lock all along).
   env.state.decryptShouldThrow = false;
   const cm4 = freshManager(env);
-  assert.equal(cm4.getDeepgramApiKey(), SECRET, 'key recovers once the keychain is readable again');
+  assert.equal(cm4.getNativelyApiKey(), SECRET, 'key recovers once the keychain is readable again');
   assert.equal(cm4.needsCredentialReentry(), false, 'recovery clears any pending re-entry state');
   assert.ok(!fs.existsSync(sidecarPath(env)), 'the decrypt-fail sidecar is deleted after recovery');
 });
@@ -248,7 +247,7 @@ test('PERMANENT: 3 distinct cold-start decrypt failures escalate to needsCredent
   const env = makeEnv();
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
 
   env.state.decryptShouldThrow = true;
   freshManager(env);                // failure 1
@@ -262,7 +261,7 @@ test('RE-ENTER heals: saving a real key during permanent-fail persists and clear
   const env = makeEnv();
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
 
   // Drive to permanent.
   env.state.decryptShouldThrow = true;
@@ -274,15 +273,14 @@ test('RE-ENTER heals: saving a real key during permanent-fail persists and clear
   // fresh write creates a new readable item (the test mock always decrypts what it wrote
   // unless decryptShouldThrow — so flip it off to model the healed, re-keyed item).
   env.state.decryptShouldThrow = false;
-  const NEW = 'dg-REENTERED-KEY-987zzz';
-  const persisted = broken.setDeepgramApiKey(NEW);
-  assert.equal(persisted, true, 're-entered key persists');
+  const NEW = 'nv-REENTERED-KEY-987zzz';
+  broken.setNativelyApiKey(NEW);
   assert.equal(broken.needsCredentialReentry(), false, 're-key clears the banner immediately');
   assert.ok(!fs.existsSync(sidecarPath(env)), 're-key deletes the decrypt-fail sidecar');
 
   // Next cold start reads the re-keyed value cleanly.
   const after = freshManager(env);
-  assert.equal(after.getDeepgramApiKey(), NEW, 'the re-entered key survives restart');
+  assert.equal(after.getNativelyApiKey(), NEW, 'the re-entered key survives restart');
   assert.equal(after.needsCredentialReentry(), false);
 });
 
@@ -295,7 +293,7 @@ test('FALLBACK fall-through: an undecryptable keyring file no longer strands a r
   // Phase A — keyring unavailable: a save lands in the app-managed fallback (no enc written).
   env.state.keyringAvailable = false;
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
   const fallbackFile = path.join(env.userData, 'credentials.fallback.enc');
   assert.ok(fs.existsSync(fallbackFile), 'fallback written while keyring down');
   assert.ok(!fs.existsSync(encPath(env)), 'no enc file while keyring down');
@@ -309,7 +307,7 @@ test('FALLBACK fall-through: an undecryptable keyring file no longer strands a r
   env.state.keyringAvailable = true;
   env.state.decryptShouldThrow = true;
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), SECRET,
+  assert.equal(cm2.getNativelyApiKey(), SECRET,
     'undecryptable keyring file must fall through to the readable app-managed fallback');
 });
 
@@ -325,7 +323,7 @@ test('VERIFIED-HEALED: a recovery re-key KEEPS the fallback until a cold-start d
   // stale undecryptable enc appears, then the keyring "returns" but still can't decrypt.
   env.state.keyringAvailable = false;
   const a = freshManager(env);
-  a.setDeepgramApiKey(SECRET);
+  a.setNativelyApiKey(SECRET);
   assert.ok(fs.existsSync(fallbackFile), 'fallback seeded while keyring down');
 
   // Keyring returns but the enc is undecryptable → loader recovers from fallback and re-keys.
@@ -333,7 +331,7 @@ test('VERIFIED-HEALED: a recovery re-key KEEPS the fallback until a cold-start d
   env.state.keyringAvailable = true;
   env.state.decryptShouldThrow = true;
   const b = freshManager(env);
-  assert.equal(b.getDeepgramApiKey(), SECRET, 'recovered from fallback this launch');
+  assert.equal(b.getNativelyApiKey(), SECRET, 'recovered from fallback this launch');
   // The migrate-up re-key ran, but because the keyring item is still unproven, the fallback
   // MUST still exist as the safety net.
   assert.ok(fs.existsSync(fallbackFile),
@@ -342,7 +340,7 @@ test('VERIFIED-HEALED: a recovery re-key KEEPS the fallback until a cold-start d
   // SUBSEQUENT launch where the re-key is STILL broken (entitlement didn't heal): the user is
   // NOT stranded — the preserved fallback rescues them again.
   const c = freshManager(env);
-  assert.equal(c.getDeepgramApiKey(), SECRET,
+  assert.equal(c.getNativelyApiKey(), SECRET,
     'if the re-key never healed, the preserved fallback still rescues the user');
 
   // Finally the keychain becomes genuinely readable: the load-success path cleans up the
@@ -352,9 +350,9 @@ test('VERIFIED-HEALED: a recovery re-key KEEPS the fallback until a cold-start d
   const d = freshManager(env);
   // d recovered from fallback (enc still the stale unreadable blob until a real write), so its
   // migrate-up re-key writes a READABLE enc now that decryptShouldThrow is false.
-  assert.equal(d.getDeepgramApiKey(), SECRET);
+  assert.equal(d.getNativelyApiKey(), SECRET);
   const e = freshManager(env);
-  assert.equal(e.getDeepgramApiKey(), SECRET, 'key now served from the healed keyring item');
+  assert.equal(e.getNativelyApiKey(), SECRET, 'key now served from the healed keyring item');
   assert.ok(!fs.existsSync(fallbackFile),
     'once a cold-start decrypt proves the keyring readable, the redundant fallback is removed');
 });

@@ -2,10 +2,10 @@ import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from 're
 import { useLanguage, useT } from '../i18n';
 import packageJson from '../../package.json';
 import {
-    X, Mic, Speaker, Monitor, Keyboard, User, LifeBuoy, LogOut, Upload,
+    X, Mic, Speaker, Monitor, Keyboard, User, LifeBuoy, LogOut,
     ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
     Camera, RotateCcw, Eye, Layout, MessageSquare, Crop,
-    ChevronDown, ChevronUp, Check, BadgeCheck, Power, Palette, Ghost, Sun, Moon, RefreshCw, Info, Globe, FlaskConical, Terminal, Settings, Activity, ExternalLink, Trash2,
+    ChevronDown, ChevronUp, Check, BadgeCheck, Power, Palette, Ghost, Sun, Moon, RefreshCw, Info, Globe, FlaskConical, Terminal, Settings, Activity,
     Sparkles, Pencil, Briefcase, Building2, Search, MapPin, CheckCircle, HelpCircle, Zap, SlidersHorizontal, PointerOff, Folder,
     Star, AlertCircle, Gift, Smartphone, Cpu, Shield, Code2, Headphones
 } from 'lucide-react';
@@ -34,7 +34,7 @@ import { getMeetingInterfaceTheme, setMeetingInterfaceTheme, type MeetingInterfa
 import { KeyRecorder } from './ui/KeyRecorder';
 import { Disclosure, DisclosureChevron } from './ui/AccordionSection';
 import GlassEffectLayer from './ui/GlassEffectLayer';
-import { BrandMark, BrandMonogram } from './ui/BrandMark';
+import { BrandMark } from './ui/BrandMark';
 import icon from './icon.png';
 
 // ---------------------------------------------------------------------------
@@ -1015,49 +1015,9 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         reason?: string;
     } | null>(null);
 
-    // STT Provider settings
-    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper'>('none');
-    const [groqSttModel, setGroqSttModel] = useState('whisper-large-v3-turbo');
-    const [sttGroqKey, setSttGroqKey] = useState('');
-    const [sttOpenaiKey, setSttOpenaiKey] = useState('');
-    const [sttDeepgramKey, setSttDeepgramKey] = useState('');
-    const [sttElevenLabsKey, setSttElevenLabsKey] = useState('');
-    const [sttAzureKey, setSttAzureKey] = useState('');
-    const [sttAzureRegion, setSttAzureRegion] = useState('eastus');
-    const [sttIbmKey, setSttIbmKey] = useState('');
-    const [sttOpenaiBaseUrl, setSttOpenaiBaseUrl] = useState('');
-    const [sttTestStatus, setSttTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
-    const [sttTestError, setSttTestError] = useState('');
-    const [sttSaving, setSttSaving] = useState(false);
-    const [sttSaved, setSttSaved] = useState(false);
-    const [googleServiceAccountPath, setGoogleServiceAccountPath] = useState<string | null>(null);
-    // Why the picker rejected the last pick. Without this a rejected file is
-    // indistinguishable from a cancelled dialog — the field just stays empty.
-    const [googleServiceAccountError, setGoogleServiceAccountError] = useState('');
-    const [hasNativelyKey, setHasNativelyKey] = useState(false);
-    const [hasStoredSttGroqKey, setHasStoredSttGroqKey] = useState(false);
-    const [hasStoredSttOpenaiKey, setHasStoredSttOpenaiKey] = useState(false);
-    const [hasStoredDeepgramKey, setHasStoredDeepgramKey] = useState(false);
-    const [hasStoredElevenLabsKey, setHasStoredElevenLabsKey] = useState(false);
-    const [hasStoredAzureKey, setHasStoredAzureKey] = useState(false);
-    const [hasStoredIbmWatsonKey, setHasStoredIbmWatsonKey] = useState(false);
-    const [sttSonioxKey, setSttSonioxKey] = useState('');
-    const [hasStoredSonioxKey, setHasStoredSonioxKey] = useState(false);
-    const [isSttDropdownOpen, setIsSttDropdownOpen] = useState(false);
-    const sttDropdownRef = React.useRef<HTMLDivElement>(null);
-
-    // Close STT dropdown when clicking outside
-    useEffect(() => {
-        const handleClickOutside = (event: MouseEvent) => {
-            if (sttDropdownRef.current && !sttDropdownRef.current.contains(event.target as Node)) {
-                setIsSttDropdownOpen(false);
-            }
-        };
-        if (isSttDropdownOpen) {
-            document.addEventListener('mousedown', handleClickOutside);
-        }
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, [isSttDropdownOpen]);
+    // STT is fixed to the local Whisper provider — cloud STT providers were
+    // removed, so the provider picker and cloud key/region state are gone.
+    const [sttProvider, setSttProvider] = useState<'local-whisper'>('local-whisper');
 
     // Load STT settings on mount
     useEffect(() => {
@@ -1066,27 +1026,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 // @ts-ignore
                 const creds = await window.electronAPI?.getStoredCredentials?.();
                 if (creds) {
-                    setSttProvider(creds.sttProvider || 'none');
-                    if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
-                    setGoogleServiceAccountPath(creds.googleServiceAccountPath);
-                    setHasStoredSttGroqKey(creds.hasSttGroqKey);
-                    setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
-                    setHasStoredDeepgramKey(creds.hasDeepgramKey);
-                    setHasStoredElevenLabsKey(creds.hasElevenLabsKey);
-                    setHasStoredAzureKey(creds.hasAzureKey);
-                    if (creds.azureRegion) setSttAzureRegion(creds.azureRegion);
-                    setHasStoredIbmWatsonKey(creds.hasIbmWatsonKey);
-
-                    setHasNativelyKey(creds.hasNativelyKey || false);
-                    setHasStoredSonioxKey(creds.hasSonioxKey || false);
-
-                    // Do NOT pre-populate STT key fields from stored credentials.
-                    // The backend returns masked values ("sk-...XXXX") for security; pre-populating
-                    // them into the input state causes the masked string to be submitted on re-test,
-                    // which every provider (Deepgram, Groq, Soniox, etc.) rejects as invalid.
-                    // The hasStoredXxxKey booleans already show the "Saved" badge and set the
-                    // placeholder to "••••••••••••" — that is sufficient UX feedback.
-                    if (typeof creds.openAiSttBaseUrl === 'string') setSttOpenaiBaseUrl(creds.openAiSttBaseUrl);
+                    setSttProvider(creds.sttProvider || 'local-whisper');
                 }
             } catch (e) {
                 console.error('Failed to load STT settings:', e);
@@ -1105,168 +1045,12 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                 // Re-fetch credentials silently — purely additive, no state reset
                 window.electronAPI?.getStoredCredentials?.().then((creds: any) => {
                     if (!creds) return;
-                    setSttProvider(creds.sttProvider || 'none');
-                    if (creds.groqSttModel) setGroqSttModel(creds.groqSttModel);
-                    setHasStoredSttGroqKey(creds.hasSttGroqKey);
-                    setHasStoredSttOpenaiKey(creds.hasSttOpenaiKey);
-                    setHasStoredDeepgramKey(creds.hasDeepgramKey);
-                    setHasStoredElevenLabsKey(creds.hasElevenLabsKey);
-                    setHasStoredAzureKey(creds.hasAzureKey);
-                    setHasStoredIbmWatsonKey(creds.hasIbmWatsonKey);
-
-                    setHasNativelyKey(creds.hasNativelyKey || false);
-                    setHasStoredSonioxKey(creds.hasSonioxKey || false);
+                    setSttProvider(creds.sttProvider || 'local-whisper');
                 }).catch(() => { /* silently ignore */ });
             }
         });
         return () => unsubscribe();
     }, []); // mount-once: isOpen is checked inside the callback
-
-    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper') => {
-        setSttProvider(provider);
-        setIsSttDropdownOpen(false);
-        setSttTestStatus('idle');
-        setSttTestError('');
-        try {
-            // @ts-ignore
-            await window.electronAPI?.setSttProvider?.(provider);
-        } catch (e) {
-            console.error('Failed to set STT provider:', e);
-        }
-    };
-
-    const handleSttKeySubmit = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox', key: string) => {
-        if (!key.trim()) return;
-        // Reject masked values returned by getStoredCredentials ("sk-...XXXX").
-        // These are never valid API keys and every provider rejects them.
-        if (/^sk-\.\.\.[A-Za-z0-9]{4}$/.test(key.trim())) {
-            setSttTestStatus('error');
-            setSttTestError('Please enter your actual API key — the displayed value is masked for security.');
-            return;
-        }
-
-        // Auto-test before saving
-        setSttSaving(true);
-        setSttTestStatus('testing');
-        setSttTestError('');
-
-        try {
-            // @ts-ignore
-            const testResult = await window.electronAPI?.testSttConnection?.(
-                provider,
-                key.trim(),
-                provider === 'azure' ? sttAzureRegion : undefined
-            );
-
-            if (!testResult?.success) {
-                setSttTestStatus('error');
-                setSttTestError(testResult?.error || 'Validation failed. Key not saved.');
-                setSttSaving(false);
-                return; // Stop save
-            }
-
-            // If success, proceed to save
-            setSttTestStatus('success');
-            setTimeout(() => setSttTestStatus('idle'), 3000);
-
-            let saveResult: { success?: boolean; error?: string } | undefined;
-            if (provider === 'groq') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setGroqSttApiKey?.(key.trim());
-            } else if (provider === 'openai') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setOpenAiSttApiKey?.(key.trim());
-            } else if (provider === 'elevenlabs') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setElevenLabsApiKey?.(key.trim());
-            } else if (provider === 'azure') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setAzureApiKey?.(key.trim());
-            } else if (provider === 'ibmwatson') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setIbmWatsonApiKey?.(key.trim());
-            } else if (provider === 'soniox') {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setSonioxApiKey?.(key.trim());
-            } else {
-                // @ts-ignore
-                saveResult = await window.electronAPI?.setDeepgramApiKey?.(key.trim());
-            }
-
-            // The key validated, but the OS blocked secure storage so it was only
-            // kept in memory for this session. Surface the real error instead of a
-            // false "Saved" badge — this is what made STT keys silently reset after
-            // restart. The provider stays selected (it works this session).
-            if (saveResult && saveResult.success === false) {
-                setSttTestStatus('error');
-                setSttTestError(saveResult.error || 'API key could not be saved to disk and will not survive a restart.');
-                setSttSaving(false);
-                return;
-            }
-
-            if (provider === 'groq') setHasStoredSttGroqKey(true);
-            else if (provider === 'openai') setHasStoredSttOpenaiKey(true);
-            else if (provider === 'elevenlabs') setHasStoredElevenLabsKey(true);
-            else if (provider === 'azure') setHasStoredAzureKey(true);
-            else if (provider === 'ibmwatson') setHasStoredIbmWatsonKey(true);
-            else if (provider === 'soniox') setHasStoredSonioxKey(true);
-            else setHasStoredDeepgramKey(true);
-
-            setSttSaved(true);
-            setTimeout(() => setSttSaved(false), 2000);
-        } catch (e: any) {
-            console.error(`Failed to save ${provider} STT key:`, e);
-            setSttTestStatus('error');
-            setSttTestError(e.message || 'Validation failed');
-        } finally {
-            setSttSaving(false);
-        }
-    };
-
-    const handleRemoveSttKey = async (provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox') => {
-        if (!confirm(`Are you sure you want to remove the ${provider === 'ibmwatson' ? 'IBM Watson' : provider.charAt(0).toUpperCase() + provider.slice(1)} API key?`)) return;
-
-        try {
-            if (provider === 'groq') {
-                // @ts-ignore
-                await window.electronAPI?.setGroqSttApiKey?.('');
-                setSttGroqKey('');
-                setHasStoredSttGroqKey(false);
-            } else if (provider === 'openai') {
-                // @ts-ignore
-                await window.electronAPI?.setOpenAiSttApiKey?.('');
-                setSttOpenaiKey('');
-                setHasStoredSttOpenaiKey(false);
-            } else if (provider === 'elevenlabs') {
-                // @ts-ignore
-                await window.electronAPI?.setElevenLabsApiKey?.('');
-                setSttElevenLabsKey('');
-                setHasStoredElevenLabsKey(false);
-            } else if (provider === 'azure') {
-                // @ts-ignore
-                await window.electronAPI?.setAzureApiKey?.('');
-                setSttAzureKey('');
-                setHasStoredAzureKey(false);
-            } else if (provider === 'ibmwatson') {
-                // @ts-ignore
-                await window.electronAPI?.setIbmWatsonApiKey?.('');
-                setSttIbmKey('');
-                setHasStoredIbmWatsonKey(false);
-            } else if (provider === 'soniox') {
-                // @ts-ignore
-                await window.electronAPI?.setSonioxApiKey?.('');
-                setSttSonioxKey('');
-                setHasStoredSonioxKey(false);
-            } else {
-                // @ts-ignore
-                await window.electronAPI?.setDeepgramApiKey?.('');
-                setSttDeepgramKey('');
-                setHasStoredDeepgramKey(false);
-            }
-        } catch (e) {
-            console.error(`Failed to remove ${provider} STT key:`, e);
-        }
-    };
 
     const handleRemoveTavilyKey = async () => {
         if (!confirm('Are you sure you want to remove the Tavily API Key?')) return;
@@ -1280,69 +1064,6 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         }
     };
 
-    const handleTestSttConnection = async () => {
-        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local-whisper') return;
-        const keyMap: Record<string, string> = {
-            groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
-            elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
-            soniox: sttSonioxKey,
-        };
-        const keyToTest = keyMap[sttProvider]?.trim() || '';
-
-        // If the input field is empty post-restart (the #318 fix intentionally
-        // does NOT pre-populate masked values) but a key IS on disk, ask the
-        // backend to test the persisted key directly. The sentinel is resolved
-        // in main — the raw key never round-trips back into renderer state, so
-        // the masked pre-population regression cannot recur. This closes the
-        // "Please enter an API key first" false alarm users reported as
-        // "the STT key was lost on restart."
-        const hasStoredKeyForCurrentProvider = (() => {
-            switch (sttProvider) {
-                case 'groq':       return hasStoredSttGroqKey;
-                case 'openai':     return hasStoredSttOpenaiKey;
-                case 'deepgram':   return hasStoredDeepgramKey;
-                case 'elevenlabs': return hasStoredElevenLabsKey;
-                case 'azure':      return hasStoredAzureKey;
-                case 'ibmwatson':  return hasStoredIbmWatsonKey;
-                case 'soniox':     return hasStoredSonioxKey;
-                default:           return false;
-            }
-        })();
-
-        // Pick the key to send: explicit input if present, otherwise the
-        // sentinel (the IPC will resolve to the persisted key, or fail clean
-        // with a "no key saved" error).
-        const apiKeyToSend = keyToTest
-            ? keyToTest
-            : (hasStoredKeyForCurrentProvider ? '__USE_STORED__' : '');
-
-        if (!apiKeyToSend) {
-            setSttTestStatus('error');
-            setSttTestError('Please add your API key in Settings to test the connection.');
-            return;
-        }
-
-        setSttTestStatus('testing');
-        setSttTestError('');
-        try {
-            // @ts-ignore
-            const result = await window.electronAPI?.testSttConnection?.(
-                sttProvider,
-                apiKeyToSend,
-                sttProvider === 'azure' ? sttAzureRegion : undefined
-            );
-            if (result?.success) {
-                setSttTestStatus('success');
-                setTimeout(() => setSttTestStatus('idle'), 3000);
-            } else {
-                setSttTestStatus('error');
-                setSttTestError(result?.error || 'Connection failed');
-            }
-        } catch (e: any) {
-            setSttTestStatus('error');
-            setSttTestError(e.message || 'Test failed');
-        }
-    };
 
 
 
@@ -2576,311 +2297,27 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 <div className="relative">
                                                     <ProviderSelect
                                                         value={sttProvider}
-                                                        onChange={(val) => handleSttProviderChange(val as any)}
+                                                        onChange={() => {}}
                                                         options={[
-                                                            /* Icons are each provider's official monochrome brand mark, inlined so it
-                                                               inherits the tile's per-provider tint (see src/components/ui/BrandMark.tsx).
-                                                               Soniox is a monogram because it publishes no licence-compatible mark;
-                                                               Natively is our own logo component. Every option used to share one
-                                                               generic <Mic>, which made the list unreadable at a glance. */
-                                                            ...(hasNativelyKey ? [{ id: 'natively', label: 'Natively API', badge: 'Saved' as const, desc: t('Managed transcription via Natively backend'), color: 'blue', icon: <BrandMark provider="natively" />, neutralTile: true }] : []),
-                                                            { id: 'google', label: 'Google Cloud', badge: googleServiceAccountPath ? 'Saved' : null, desc: t('gRPC streaming via Service Account'), color: 'blue', icon: <BrandMark provider="google" />, neutralTile: true },
-                                                            { id: 'groq', label: 'Groq Whisper', badge: hasStoredSttGroqKey ? 'Saved' : null, desc: t('Ultra-fast REST transcription'), color: 'orange', icon: <BrandMark provider="groq" />, neutralTile: true },
-                                                            { id: 'openai', label: 'OpenAI Whisper', badge: hasStoredSttOpenaiKey ? 'Saved' : null, desc: t('OpenAI-compatible Whisper API'), color: 'green', icon: <BrandMark provider="openai" />, neutralTile: true },
-                                                            { id: 'deepgram', label: 'Deepgram Nova-3', badge: hasStoredDeepgramKey ? 'Saved' : null, desc: t('High-accuracy REST transcription'), color: 'purple', icon: <BrandMark provider="deepgram" />, neutralTile: true },
-                                                            { id: 'elevenlabs', label: 'ElevenLabs Scribe', badge: hasStoredElevenLabsKey ? 'Saved' : null, desc: t('Scribe v2 Realtime API'), color: 'teal', icon: <BrandMark provider="elevenlabs" />, neutralTile: true },
-                                                            { id: 'azure', label: 'Azure Speech', badge: hasStoredAzureKey ? 'Saved' : null, desc: t('Microsoft Cognitive Services STT'), color: 'cyan', icon: <BrandMark provider="azure" />, neutralTile: true },
-                                                            { id: 'ibmwatson', label: 'IBM Watson', badge: hasStoredIbmWatsonKey ? 'Saved' : null, desc: t('IBM Watson cloud STT service'), color: 'indigo', icon: <BrandMark provider="ibmwatson" />, neutralTile: true },
-                                                            /* Soniox has no licence-compatible mark, so its monogram reproduces the brand's
-                                                               own treatment instead of a generic tint: white letterform on black. Fixed in
-                                                               both themes — it is a brand colour pair, not a themed surface. */
-                                                            { id: 'soniox', label: 'Soniox', badge: hasStoredSonioxKey ? 'Saved' : null, desc: t('60+ languages, multilingual, domain context'), color: 'cyan', icon: <BrandMonogram name="Soniox" />, tileClassName: 'bg-black text-white' },
-                                                            /* Label only — the `local-whisper` id stays as-is. It is the persisted
-                                                               sttProvider value and is matched across the main process, IPC and
-                                                               CredentialsManager, so renaming it would strand every existing user
-                                                               on a provider the app no longer recognises. */
-                                                            /* The host OS mark: these models run on THIS machine, so the platform is
-                                                               the identity. Apple on macOS; on Windows the Microsoft mark, because no
-                                                               Windows logo exists under a licence compatible with AGPL-3.0 (it is in
-                                                               neither lobehub nor simple-icons — see the README). `isMac` is the same
-                                                               platform source the rest of this panel uses. */
+                                                            /* Cloud STT providers were removed — Local Models (local Whisper) is
+                                                               the only remaining provider, so the picker has a single option. The
+                                                               host OS mark: these models run on THIS machine, so the platform is
+                                                               the identity. Apple on macOS; on Windows the Microsoft mark, because
+                                                               no Windows logo exists under a licence compatible with AGPL-3.0.
+                                                               `isMac` is the same platform source the rest of this panel uses. */
                                                             { id: 'local-whisper', label: 'Local Models', badge: null, desc: t('Privacy-first: runs 100% on your device'), color: 'green', icon: <BrandMark provider={isMac ? 'apple' : 'microsoft'} />, neutralTile: true },
                                                         ]}
                                                     />
                                                 </div>
                                             </div>
 
-                                            {/* Groq Model Selector */}
-                                            {sttProvider === 'groq' && (
-                                                <div className="bg-bg-card rounded-xl border border-border-subtle p-4">
-                                                    <label className="text-xs font-medium text-text-secondary mb-2.5 block">{t('Whisper Model')}</label>
-                                                    <div className="grid grid-cols-2 gap-2">
-                                                        {[
-                                                            { id: 'whisper-large-v3-turbo', label: 'V3 Turbo', desc: t('Fastest') },
-                                                            { id: 'whisper-large-v3', label: 'V3', desc: t('Most Accurate') },
-                                                        ].map((m) => (
-                                                            <button
-                                                                key={m.id}
-                                                                onClick={async () => {
-                                                                    setGroqSttModel(m.id);
-                                                                    try {
-                                                                        // @ts-ignore
-                                                                        await window.electronAPI?.setGroqSttModel?.(m.id);
-                                                                    } catch (e) {
-                                                                        console.error('Failed to set Groq model:', e);
-                                                                    }
-                                                                }}
-                                                                className={`rounded-lg px-3 py-2.5 text-left transition-all duration-200 ease-in-out active:scale-[0.98] ${groqSttModel === m.id
-                                                                    ? 'bg-accent-primary text-on-accent shadow-md'
-                                                                    : 'bg-bg-input hover:bg-bg-elevated text-text-primary'
-                                                                    }`}
-                                                            >
-                                                                <span className="text-sm font-medium block">{m.label}</span>
-                                                                <span className={`text-[11px] transition-colors ${groqSttModel === m.id ? 'text-on-accent opacity-70' : 'text-text-tertiary'
-                                                                    }`}>{m.desc}</span>
-                                                            </button>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                            {/* Google Cloud Service Account */}
-                                            {sttProvider === 'google' && (
-                                                <div className="bg-bg-card rounded-xl border border-border-subtle p-4">
-                                                    <label className="text-xs font-medium text-text-secondary mb-2 block">{t('Service Account JSON')}</label>
-                                                    <div className="flex gap-2">
-                                                        <div className="flex-1 bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-xs text-text-secondary font-mono truncate">
-                                                            {googleServiceAccountPath
-                                                                ? <span className="text-text-primary">{googleServiceAccountPath.split('/').pop()}</span>
-                                                                : <span className="text-text-tertiary italic">{t('No file selected')}</span>}
-                                                        </div>
-                                                        <button
-                                                            onClick={async () => {
-                                                                // @ts-ignore
-                                                                const result = await window.electronAPI?.selectServiceAccount?.();
-                                                                if (result?.success && result.path) {
-                                                                    setGoogleServiceAccountPath(result.path);
-                                                                    setGoogleServiceAccountError('');
-                                                                } else if (result && !result.cancelled) {
-                                                                    // A rejected pick must say WHY. Silently doing nothing
-                                                                    // reads as "Settings is broken" and the user retries
-                                                                    // the same wrong file.
-                                                                    setGoogleServiceAccountError(result.error || t('That file is not a usable Google service-account key.'));
-                                                                }
-                                                            }}
-                                                            className="px-3 py-2 bg-bg-input hover:bg-bg-elevated border border-border-subtle rounded-lg text-xs font-medium text-text-primary transition-colors flex items-center gap-2"
-                                                        >
-                                                            <Upload size={14} /> {t('Select File')}
-                                                        </button>
-                                                    </div>
-                                                    {googleServiceAccountError && (
-                                                        <p className="text-xs text-red-400 mt-2">{googleServiceAccountError}</p>
-                                                    )}
-                                                    <p className="text-[10px] text-text-tertiary mt-2">
-                                                        {t('Required for Google Cloud Speech-to-Text.')}
-                                                    </p>
-                                                </div>
-                                            )}
-
-                                            {/* API Key Input (non-Google providers) */}
-                                            {sttProvider !== 'google' && sttProvider !== 'local-whisper' && sttProvider !== 'natively' && sttProvider !== 'none' && (
-                                                <div className="bg-bg-card rounded-xl border border-border-subtle p-4 space-y-3">
-                                                    <label className="text-xs font-medium text-text-secondary block">
-                                                        {sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : 'Deepgram'} API Key
-                                                    </label>
-                                                    {sttProvider === 'openai' && (
-                                                        <p className="text-[10px] text-text-tertiary mb-1.5">
-                                                            {t('This key is separate from your main AI Provider key.')}
-                                                        </p>
-                                                    )}
-                                                    <div className="flex gap-2">
-                                                        <input
-                                                            type="password"
-                                                            value={
-                                                                sttProvider === 'groq' ? sttGroqKey
-                                                                    : sttProvider === 'openai' ? sttOpenaiKey
-                                                                        : sttProvider === 'elevenlabs' ? sttElevenLabsKey
-                                                                            : sttProvider === 'azure' ? sttAzureKey
-                                                                                : sttProvider === 'ibmwatson' ? sttIbmKey
-                                                                                    : sttProvider === 'soniox' ? sttSonioxKey
-                                                                                        : sttDeepgramKey
-                                                            }
-                                                            onChange={(e) => {
-                                                                if (sttProvider === 'groq') setSttGroqKey(e.target.value);
-                                                                else if (sttProvider === 'openai') setSttOpenaiKey(e.target.value);
-                                                                else if (sttProvider === 'elevenlabs') setSttElevenLabsKey(e.target.value);
-                                                                else if (sttProvider === 'azure') setSttAzureKey(e.target.value);
-                                                                else if (sttProvider === 'ibmwatson') setSttIbmKey(e.target.value);
-                                                                else if (sttProvider === 'soniox') setSttSonioxKey(e.target.value);
-                                                                else setSttDeepgramKey(e.target.value);
-                                                            }}
-                                                            placeholder={
-                                                                sttProvider === 'groq'
-                                                                    ? (hasStoredSttGroqKey ? '••••••••••••' : t('Enter Groq API key'))
-                                                                    : sttProvider === 'openai'
-                                                                        ? (hasStoredSttOpenaiKey ? '••••••••••••' : t('Enter OpenAI STT API key'))
-                                                                        : sttProvider === 'elevenlabs'
-                                                                            ? (hasStoredElevenLabsKey ? '••••••••••••' : t('Enter ElevenLabs API key'))
-                                                                            : sttProvider === 'azure'
-                                                                                ? (hasStoredAzureKey ? '••••••••••••' : t('Enter Azure API key'))
-                                                                                : sttProvider === 'ibmwatson'
-                                                                                    ? (hasStoredIbmWatsonKey ? '••••••••••••' : t('Enter IBM Watson API key'))
-                                                                                    : sttProvider === 'soniox'
-                                                                                        ? (hasStoredSonioxKey ? '••••••••••••' : t('Enter Soniox API key'))
-                                                                                        : (hasStoredDeepgramKey ? '••••••••••••' : t('Enter Deepgram API key'))
-                                                            }
-                                                            className="flex-1 bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary transition-colors"
-                                                        />
-                                                        <button
-                                                            onClick={() => {
-                                                                const keyMap: Record<string, string> = {
-                                                                    groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
-                                                                    elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
-                                                                    soniox: sttSonioxKey,
-                                                                };
-                                                                handleSttKeySubmit(sttProvider as any, keyMap[sttProvider] || '');
-                                                            }}
-                                                            disabled={sttSaving || !(() => {
-                                                                const keyMap: Record<string, string> = {
-                                                                    groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
-                                                                    elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
-                                                                    soniox: sttSonioxKey,
-                                                                };
-                                                                return (keyMap[sttProvider] || '').trim();
-                                                            })()}
-                                                            className={`px-5 py-2.5 rounded-lg text-xs font-medium transition-colors ${sttSaved
-                                                                ? 'bg-green-500/20 text-green-400'
-                                                                : 'bg-bg-input hover:bg-bg-input/80 border border-border-subtle text-text-primary disabled:opacity-50'
-                                                                }`}
-                                                        >
-                                                            {sttSaving ? t('Saving...') : sttSaved ? t('Saved!') : t('Save')}
-                                                        </button>
-                                                        {(() => {
-                                                            const hasKeyMap: Record<string, boolean> = {
-                                                                groq: hasStoredSttGroqKey,
-                                                                openai: hasStoredSttOpenaiKey,
-                                                                deepgram: hasStoredDeepgramKey,
-                                                                elevenlabs: hasStoredElevenLabsKey,
-                                                                azure: hasStoredAzureKey,
-                                                                ibmwatson: hasStoredIbmWatsonKey,
-                                                                soniox: hasStoredSonioxKey,
-                                                            };
-                                                            return hasKeyMap[sttProvider] ? (
-                                                                <button
-                                                                    onClick={() => handleRemoveSttKey(sttProvider as any)}
-                                                                    className="px-2.5 py-2.5 rounded-lg text-xs font-medium text-text-tertiary hover:text-red-500 hover:bg-red-500/10 transition-all"
-                                                                    title={t("Remove API Key")}
-                                                                >
-                                                                    <Trash2 size={16} strokeWidth={1.5} />
-                                                                </button>
-                                                            ) : null;
-                                                        })()}
-                                                    </div>
-
-                                                    {/* Azure Region Input */}
-                                                    {sttProvider === 'azure' && (
-                                                        <div className="space-y-1.5">
-                                                            <label className="text-xs font-medium text-text-secondary block">{t('Region')}</label>
-                                                            <div className="flex gap-2">
-                                                                <input
-                                                                    type="text"
-                                                                    value={sttAzureRegion}
-                                                                    onChange={(e) => setSttAzureRegion(e.target.value)}
-                                                                    placeholder={t("e.g. eastus")}
-                                                                    className="flex-1 bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary transition-colors"
-                                                                />
-                                                                <button
-                                                                    onClick={async () => {
-                                                                        if (!sttAzureRegion.trim()) return;
-                                                                        // @ts-ignore
-                                                                        await window.electronAPI?.setAzureRegion?.(sttAzureRegion.trim());
-                                                                        setSttSaved(true);
-                                                                        setTimeout(() => setSttSaved(false), 2000);
-                                                                    }}
-                                                                    disabled={!sttAzureRegion.trim()}
-                                                                    className="px-5 py-2.5 rounded-lg text-xs font-medium bg-bg-input hover:bg-bg-input/80 border border-border-subtle text-text-primary disabled:opacity-50 transition-colors"
-                                                                >
-                                                                    {t('Save')}
-                                                                </button>
-                                                            </div>
-                                                            <p className="text-[10px] text-text-tertiary">{t('e.g. eastus, westeurope, westus2')}</p>
-                                                        </div>
-                                                    )}
-
-                                                    {/* OpenAI Custom Base URL — for self-hosted OpenAI-compatible servers (e.g. Speaches).
-                                                        When set, the WebSocket Realtime path is skipped and REST is used against the custom host. */}
-                                                    {sttProvider === 'openai' && (
-                                                        <div className="space-y-1.5">
-                                                            <label className="text-xs font-medium text-text-secondary block">{t('Custom Base URL')} <span className="text-text-tertiary">{t('(optional)')}</span></label>
-                                                            <div className="flex gap-2">
-                                                                <input
-                                                                    type="text"
-                                                                    value={sttOpenaiBaseUrl}
-                                                                    onChange={(e) => setSttOpenaiBaseUrl(e.target.value)}
-                                                                    placeholder={t("https://api.openai.com (default)")}
-                                                                    className="flex-1 bg-bg-input border border-border-subtle rounded-lg px-3 py-2 text-sm text-text-primary placeholder-text-tertiary focus:outline-none focus:border-accent-primary transition-colors"
-                                                                />
-                                                                <button
-                                                                    onClick={async () => {
-                                                                        // @ts-ignore
-                                                                        await window.electronAPI?.setOpenAiSttBaseUrl?.(sttOpenaiBaseUrl.trim());
-                                                                        setSttSaved(true);
-                                                                        setTimeout(() => setSttSaved(false), 2000);
-                                                                    }}
-                                                                    className="px-5 py-2.5 rounded-lg text-xs font-medium bg-bg-input hover:bg-bg-input/80 border border-border-subtle text-text-primary transition-colors"
-                                                                >
-                                                                    {t('Save')}
-                                                                </button>
-                                                            </div>
-                                                            <p className="text-[10px] text-text-tertiary">{t('Point at any OpenAI-compatible server (e.g. Speaches). Custom servers use REST only — Realtime WebSocket is skipped. Leave blank for default.')}</p>
-                                                        </div>
-                                                    )}
-
-                                                    <div className="flex items-center gap-3">
-                                                        <button
-                                                            onClick={handleTestSttConnection}
-                                                            disabled={sttTestStatus === 'testing'}
-                                                            className="text-xs bg-bg-input hover:bg-bg-elevated text-text-primary px-3 py-1.5 rounded-md transition-colors flex items-center gap-2 disabled:opacity-50"
-                                                        >
-                                                            {sttTestStatus === 'testing' ? (
-                                                                <><RefreshCw size={12} className="animate-spin" /> {t('Testing...')}</>
-                                                            ) : sttTestStatus === 'success' ? (
-                                                                <><Check size={12} className="text-green-500" /> {t('Connected')}</>
-                                                            ) : (
-                                                                <>{t('Test Connection')}</>
-                                                            )}
-                                                        </button>
-                                                        <button
-                                                            onClick={() => {
-                                                                const urls: Record<string, string> = {
-                                                                    groq: 'https://console.groq.com/keys',
-                                                                    openai: 'https://platform.openai.com/api-keys',
-                                                                    deepgram: 'https://console.deepgram.com',
-                                                                    elevenlabs: 'https://elevenlabs.io/app/settings/api-keys',
-                                                                    azure: 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeech',
-                                                                    ibmwatson: 'https://cloud.ibm.com/catalog/services/speech-to-text'
-                                                                };
-                                                                if (urls[sttProvider]) {
-                                                                    // @ts-ignore
-                                                                    window.electronAPI?.openExternal(urls[sttProvider]);
-                                                                }
-                                                            }}
-                                                            className="text-xs text-text-tertiary hover:text-text-primary flex items-center gap-1 transition-colors ml-1"
-                                                            title={t("Get API Key")}
-                                                        >
-                                                            <ExternalLink size={12} />
-                                                        </button>
-                                                        {sttTestStatus === 'error' && (
-                                                            <span className="text-xs text-red-400">{sttTestError}</span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            )}
-
-                                            {/* Local Whisper Model Panel */}
-                                            {sttProvider === 'local-whisper' && (
-                                                <LocalWhisperModelPanel />
-                                            )}
+                                            {/* Cloud STT panels (Groq model selector, Google service-account upload,
+                                                provider API-key inputs) were removed with cloud STT. The only remaining
+                                                STT surface is the local Whisper panel below. */}
+                                            {/* Cloud STT panels (Groq model selector, Google service-account upload,
+                                                provider API-key inputs) were removed with cloud STT. The only remaining
+                                                STT surface is the local Whisper panel below. */}
+                                            <LocalWhisperModelPanel />
 
                                             {/* Recognition Language Family */}
                                             <CustomSelect

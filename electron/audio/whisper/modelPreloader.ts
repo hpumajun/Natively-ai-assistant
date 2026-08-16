@@ -309,6 +309,52 @@ class ModelPreloader {
         return this.warmModelId === modelId && this.warmWorker !== null;
     }
 
+    /**
+     * Resolve when this model's warm worker is ready (or already warm).
+     * Resolves null if the preloader is not loading this model, the load
+     * fails, or the warm worker is consumed by another caller first.
+     *
+     * WHY THIS EXISTS: meeting start races the background preload. When the
+     * preload is still in flight, `takeWarmWorker` returns null and
+     * LocalWhisperSTT falls back to its cold path — which blocks on the
+     * shared ONNX slot the preloader already holds, hanging transcription
+     * indefinitely (the preloader's slot is only released via
+     * takeWarmWorker, which nobody calls again). Waiting for the in-flight
+     * load to complete and THEN taking the warm worker closes that hole
+     * without double-loading the 2.8GB model.
+     */
+    async waitForWarm(modelId: string, timeoutMs = 30_000): Promise<Worker | null> {
+        // Already warm — take it now.
+        if (this.isWarm(modelId)) return this.takeWarmWorker(modelId);
+        // Not loading and not warm — nothing to wait for.
+        if (this.pendingModelId !== modelId || !this.loading) return null;
+
+        const w = this.loadingWorker;
+        const timeout = new Promise<null>((resolve) => {
+            setTimeout(() => resolve(null), timeoutMs);
+        });
+        const ready = new Promise<Worker | null>((resolve) => {
+            const check = () => {
+                // Check warm first: the ready handler clears `loading` in the
+                // same synchronous block that assigns `warmWorker`, so an
+                // observer can see `loading === false` before `isWarm()`
+                // returns true. Checking warm first lets us still take the
+                // worker; checking `!loading` first would bail with null and
+                // send the caller down the cold path (deadlock on the shared
+                // ONNX slot the preloader holds).
+                if (this.isWarm(modelId)) return resolve(this.takeWarmWorker(modelId));
+                // If the load failed/aborted, the worker reference may be
+                // nulled or a different model may now be loading.
+                if (!this.loading || this.pendingModelId !== modelId) return resolve(null);
+                if (this.loadingWorker !== w) return resolve(null);
+                // Poll every 250ms — the load emits no per-worker promise.
+                setTimeout(check, 250);
+            };
+            check();
+        });
+        return Promise.race([ready, timeout]);
+    }
+
     terminate(): void {
         this.loadingWorker?.terminate();
         this.loadingWorker = null;

@@ -250,46 +250,6 @@ export function validateUrlForSsrf(urlString: string): { isValid: boolean; reaso
 }
 
 /**
- * SECURITY: Validates an STT provider "region" slug before it is interpolated
- * into a provider endpoint hostname (Azure / IBM Watson).
- *
- * The region is renderer-supplied and is placed *directly into the host* of the
- * outbound, API-key-bearing request, e.g.
- *   https://${region}.stt.speech.microsoft.com/...
- *   https://api.${region}.speech-to-text.watson.cloud.ibm.com/...
- * Without validation a value like `evil.com/x#` or `foo.attacker.net` would
- * redirect the key to an attacker-controlled host (SSRF + credential exfil).
- *
- * Real Azure/IBM regions are short lowercase slugs (letters, digits, hyphen),
- * e.g. `eastus`, `westeurope`, `us-south`, `eu-gb`. We allow exactly that shape.
- * Empty is allowed (callers fall back to a hardcoded default region).
- */
-export function isValidSttRegion(region: unknown): boolean {
-    if (region === undefined || region === null || region === '') return true;
-    if (typeof region !== 'string') return false;
-    // 1–40 chars, lowercase alphanumerics and single hyphens only. No dots,
-    // slashes, `@`, `#`, whitespace, or uppercase — anything that could break
-    // out of the host label or introduce credentials/paths into the URL.
-    return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(region) && region.length <= 40;
-}
-
-/**
- * SECURITY: Validates a user-supplied OpenAI-compatible STT base URL.
- *
- * Reuses validateUrlForSsrf so a renderer cannot point the STT upload (which
- * carries the user's OpenAI key) at a loopback/private/non-HTTPS host. Empty is
- * allowed (falls back to https://api.openai.com). Returns a normalized result
- * shaped like the other validators in this module.
- */
-export function validateSttBaseUrl(url: unknown): { isValid: boolean; reason?: string } {
-    if (url === undefined || url === null || url === '') return { isValid: true };
-    if (typeof url !== 'string') return { isValid: false, reason: 'Base URL must be a string' };
-    const trimmed = url.trim();
-    if (trimmed === '') return { isValid: true };
-    return validateUrlForSsrf(trimmed);
-}
-
-/**
  * SECURITY (P0): Validates that an image path is safe to use.
  *
  * Uses realpath resolution to detect symlink escapes and provides

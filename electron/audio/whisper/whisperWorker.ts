@@ -16,6 +16,7 @@
  */
 import { parentPort } from 'worker_threads';
 import { WhisperProgressAggregator } from './whisperProgressAggregator';
+import { installCachePositionAdapter } from './cachePositionAdapter';
 import { getBoundedOnnxSessionOptions } from '../../utils/onnxThreadConfig';
 
 const LANG_MAP: Record<string, string | null> = {
@@ -126,7 +127,7 @@ if (!parentPort) throw new Error('whisperWorker must be run as a Worker thread')
 // Loads @huggingface/transformers via a real dynamic import() at runtime.
 // Using new Function prevents TypeScript from rewriting import() → require()
 // in the CommonJS output, which would fail because the package is ESM-only.
-async function loadTransformers(): Promise<{ pipeline: any; env: any }> {
+async function loadTransformers(): Promise<{ pipeline: any; env: any; Tensor: any }> {
   return (new Function('return import("@huggingface/transformers")')()) as any;
 }
 
@@ -143,7 +144,7 @@ parentPort.on('message', async (msg: any) => {
       return;
     }
     try {
-      const { pipeline, env } = await loadTransformers();
+      const { pipeline, env, Tensor } = await loadTransformers();
 
       env.cacheDir = msg.cacheDir;
       env.allowRemoteModels = true;
@@ -232,6 +233,9 @@ parentPort.on('message', async (msg: any) => {
           });
         },
       });
+      if (installCachePositionAdapter(pipe.model, Tensor)) {
+        console.log(`[WhisperWorker] Enabled cache_position compatibility adapter for ${msg.modelId}`);
+      }
       loadedModelId = msg.modelId;
       // New model = stale prompt cache (different tokenizer vocab)
       cachedPromptText = '';

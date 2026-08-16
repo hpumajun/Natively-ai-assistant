@@ -26,6 +26,7 @@ export type SttErrorCategoryId =
     | 'service_unavailable'
     | 'invalid_config'
     | 'session_conflict'
+    | 'local_model'
     | 'provider_error';
 
 /**
@@ -34,6 +35,23 @@ export type SttErrorCategoryId =
  */
 export function categorizeSttError(rawError: string): SttErrorCategory {
     const lower = rawError.toLowerCase();
+
+    // Local model/runtime failures are not microphone silence. Keep this
+    // before network/provider categories so ONNX errors get actionable copy.
+    if (
+        lower.includes('local whisper')
+        || lower.includes('transcription failed')
+        || lower.includes('cache_position')
+        || lower.includes('onnxruntime')
+        || lower.includes('onnx runtime')
+        || lower.includes('failed to load model')
+    ) {
+        return {
+            title: 'Local Model Error',
+            body: 'The local transcription model could not process this recording. Restart the app and reinstall or update the selected model in Settings → Audio. You can temporarily use another STT provider while it is repaired.',
+            category: 'local_model',
+        };
+    }
 
     // 1. Authentication errors — immediately fatal
     if (

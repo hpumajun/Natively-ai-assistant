@@ -76,15 +76,14 @@ function freshManager(env) {
   return cm;
 }
 
-const SECRET = 'sk-deepgram-LIVE-SENTINEL-abc123XYZ';
+const SECRET = 'nv-LIVE-SENTINEL-abc123XYZ';
 
 test('save with keyring unavailable → key survives a restart via the encrypted fallback', () => {
   const env = makeEnv();
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  const persisted = cm.setDeepgramApiKey(SECRET);
-  assert.equal(persisted, true, 'setter must report a successful write');
+  cm.setNativelyApiKey(SECRET);
 
   const fallback = path.join(env.userData, 'credentials.fallback.enc');
   assert.ok(fs.existsSync(fallback), 'fallback file should exist');
@@ -96,7 +95,7 @@ test('save with keyring unavailable → key survives a restart via the encrypted
 
   // Restart (cold) — key must load back.
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), SECRET, 'key must survive restart');
+  assert.equal(cm2.getNativelyApiKey(), SECRET, 'key must survive restart');
 });
 
 test('hostname change between restarts does NOT lose the key (regression: no os.hostname in key material)', () => {
@@ -104,7 +103,7 @@ test('hostname change between restarts does NOT lose the key (regression: no os.
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  cm.setSonioxApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
 
   // Simulate a hostname change (Wi-Fi roaming, DHCP, rename). The OLD code mixed
   // os.hostname() into the derived key, so this used to make the fallback
@@ -114,7 +113,7 @@ test('hostname change between restarts does NOT lose the key (regression: no os.
   os.hostname = () => 'A-Totally-Different-Name.local';
   try {
     const cm2 = freshManager(env);
-    assert.equal(cm2.getSonioxApiKey(), SECRET, 'key must survive a hostname change');
+    assert.equal(cm2.getNativelyApiKey(), SECRET, 'key must survive a hostname change');
   } finally {
     os.hostname = realHostname;
   }
@@ -128,10 +127,11 @@ test('disk-write failure is reported (success=false), never a false "Saved"', ()
 
   // The on-disk paths were fixed (from this temp dir) at module load, so to force a
   // real write failure we make the directory itself unwritable. The fallback (and
-  // its salt) write then throws EACCES inside saveCredentials → must return false.
+  // its salt) write then throws EACCES inside saveCredentials → setSttProvider
+  // (the boolean-returning setter) must report it.
   fs.chmodSync(env.userData, 0o500); // r-x, no write for owner
   try {
-    const persisted = cm.setDeepgramApiKey(SECRET);
+    const persisted = cm.setSttProvider('local-whisper');
     assert.equal(persisted, false, 'a failed disk write must return false, not a false success');
   } finally {
     fs.chmodSync(env.userData, 0o700); // restore so temp cleanup works
@@ -143,7 +143,7 @@ test('keyring becomes available → fallback migrates up and is deleted', () => 
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
   const fallback = path.join(env.userData, 'credentials.fallback.enc');
   const keyring = path.join(env.userData, 'credentials.enc');
   assert.ok(fs.existsSync(fallback));
@@ -151,13 +151,13 @@ test('keyring becomes available → fallback migrates up and is deleted', () => 
   // Keyring returns; cold start should load the fallback then migrate up.
   env.state.keyringAvailable = true;
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), SECRET, 'key survives the migration');
+  assert.equal(cm2.getNativelyApiKey(), SECRET, 'key survives the migration');
   assert.ok(fs.existsSync(keyring), 'keyring file written on migrate-up');
   assert.ok(!fs.existsSync(fallback), 'fallback deleted after migrate-up');
 
   // And a further restart still has it (now via keyring).
   const cm3 = freshManager(env);
-  assert.equal(cm3.getDeepgramApiKey(), SECRET, 'key persists via keyring post-migration');
+  assert.equal(cm3.getNativelyApiKey(), SECRET, 'key persists via keyring post-migration');
 });
 
 test('a decrypt failure does NOT destroy a recoverable fallback (no migrate of empty creds)', () => {
@@ -165,7 +165,7 @@ test('a decrypt failure does NOT destroy a recoverable fallback (no migrate of e
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey(SECRET);
+  cm.setNativelyApiKey(SECRET);
   const fallback = path.join(env.userData, 'credentials.fallback.enc');
 
   // Corrupt the salt so the derived key changes → decrypt throws → creds = {}.
@@ -177,7 +177,7 @@ test('a decrypt failure does NOT destroy a recoverable fallback (no migrate of e
   const cm2 = freshManager(env);
   // Key is unrecoverable (expected — corruption), but the empty set must not have
   // been migrated/persisted as if it were real, and nothing crashed.
-  assert.equal(cm2.getDeepgramApiKey(), undefined);
+  assert.equal(cm2.getNativelyApiKey(), undefined);
   // The fallback file must NOT have been deleted by an empty-set migrate-up.
   assert.ok(fs.existsSync(fallback), 'fallback must be preserved when load yielded empty creds');
 });
@@ -185,101 +185,77 @@ test('a decrypt failure does NOT destroy a recoverable fallback (no migrate of e
 test.after(() => { Module._load = origLoad; });
 
 /* ──────────────────────────────────────────────────────────────────────────
- * Regression tests for "STT key not saving" user-reported bug.
+ * Credential-persistence contracts for the secret fields that remain after
+ * cloud STT removal (2026-08-16). The cloud STT key setters/getters and the
+ * `__USE_STORED__` sentinel mechanism were removed with cloud STT, so these
+ * pin the surviving contracts:
  *
- * Investigation (debugger + code-reviewer agents, 2026-06-26) confirmed the
- * STT keys ARE persisted correctly and survive a restart. The user-visible
- * symptom ('Please enter an API key first' after restart) was a renderer-side
- * UX false alarm — the input fields were correctly empty (per the #318
- * masked-pre-population fix), but `handleTestSttConnection` only read local
- * React state. The fixes are:
+ *   - `setNativelyApiKey` round-trips a secret through the same storage.
+ *   - `setNativelyApiKey` normalizes empty/whitespace input to undefined.
+ *   - `setSttProvider('local-whisper')` returns the persistence boolean and
+ *     round-trips; it reports false on a real disk-write failure.
+ *   - LLM key setters normalize empty input to undefined (M-2 parity, still
+ *     applicable to the remaining LLM keys).
+ *   - `getSttProvider()` always reports 'local-whisper' (fixed provider).
  *
- *   P1: new `__USE_STORED__` sentinel in test-stt-connection IPC + renderer
- *       `hasStoredXxxKey` gate. The IPC resolves the sentinel to the persisted
- *       key — the raw key never round-trips back into renderer state, so the
- *       masked-key regression cannot recur.
- *   P2 (M1): empty-string normalization across all 7 STT key setters.
- *   P3 (M2): setSttProvider returns boolean; IPC surfaces save failures.
- *   P4 (M3): 'local-whisper' added to set-stt-provider IPC + types unions.
- *   P5 (M5): process.platform dropped from fallback key material (no-op for
- *       the per-install random salt, eliminates Linux-container drift risk).
- *
- * Tests below pin the contract end-to-end against real disk I/O. 18 tests
- * total: 7 in the per-provider round-trip loop, plus 11 named contracts
- * (empty-string + whitespace clear, setSttProvider round-trip + write-failure,
- * dispatcher, source guards x4, plus M-2 LLM key parity x2).
- *
- * The IPC integration of the sentinel mechanism is in a separate file:
- *   electron/services/__tests__/TestSttConnectionSentinel.test.mjs
+ * Tests run against real disk I/O via the same makeEnv/freshManager harness
+ * used by the earlier persistence tests above.
  * ────────────────────────────────────────────────────────────────────────── */
 
-const STT_KEY_SETTERS = [
-  { name: 'Groq STT',         setter: 'setGroqSttApiKey',     getter: 'getGroqSttApiKey',     secret: 'sk-groq-STT-LIVE-aaa111' },
-  { name: 'OpenAI STT',       setter: 'setOpenAiSttApiKey',   getter: 'getOpenAiSttApiKey',   secret: 'sk-openai-STT-LIVE-bbb222' },
-  { name: 'Deepgram',         setter: 'setDeepgramApiKey',    getter: 'getDeepgramApiKey',    secret: 'sk-deepgram-LIVE-ccc333' },
-  { name: 'ElevenLabs',       setter: 'setElevenLabsApiKey',  getter: 'getElevenLabsApiKey',  secret: 'sk-elevenlabs-LIVE-ddd444' },
-  { name: 'Azure',            setter: 'setAzureApiKey',       getter: 'getAzureApiKey',       secret: 'sk-azure-LIVE-eee555' },
-  { name: 'IBM Watson',       setter: 'setIbmWatsonApiKey',   getter: 'getIbmWatsonApiKey',   secret: 'sk-ibmwatson-LIVE-fff666' },
-  { name: 'Soniox',           setter: 'setSonioxApiKey',      getter: 'getSonioxApiKey',      secret: 'sk-soniox-LIVE-ggg777' },
-];
-
-for (const { name, setter, getter, secret } of STT_KEY_SETTERS) {
-  test(`${name} key: save → restart → load (keyring unavailable, full round-trip)`, () => {
-    const env = makeEnv();
-    env.state.keyringAvailable = false;
-
-    const cm = freshManager(env);
-    const persisted = cm[setter](secret);
-    assert.equal(persisted, true, `${setter} must return true on successful write`);
-
-    // Cold restart — new module load, fresh singleton, real disk read.
-    const cm2 = freshManager(env);
-    assert.equal(cm2[getter](), secret, `${name} key must survive a restart`);
-  });
-}
-
-test('empty-string resave clears the stored key (M1 contract — matches setNativelyApiKey semantics)', () => {
+test('setNativelyApiKey: save → restart → load (keyring unavailable, full round-trip)', () => {
   const env = makeEnv();
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey('sk-real-secret-1234567890');
-  assert.equal(cm.getDeepgramApiKey(), 'sk-real-secret-1234567890');
+  cm.setNativelyApiKey('sk-nv-LIVE-aaa111');
+
+  // Cold restart — new module load, fresh singleton, real disk read.
+  const cm2 = freshManager(env);
+  assert.equal(cm2.getNativelyApiKey(), 'sk-nv-LIVE-aaa111', 'Natively key must survive a restart');
+});
+
+test('empty-string resave clears the stored key (matches setNativelyApiKey semantics)', () => {
+  const env = makeEnv();
+  env.state.keyringAvailable = false;
+
+  const cm = freshManager(env);
+  cm.setNativelyApiKey('sk-nv-real-secret-1234567890');
+  assert.equal(cm.getNativelyApiKey(), 'sk-nv-real-secret-1234567890');
 
   // User clicked Remove (empty input) → setter must store `undefined`, NOT `''`.
   // `''` would survive but `hasKey = (k) => !!(k && k.trim().length > 0)` would
   // return false anyway — the contract is "stored as undefined so JSON output
   // doesn't carry an empty-string key".
-  cm.setDeepgramApiKey('');
+  cm.setNativelyApiKey('');
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), undefined, 'empty resave must clear the persisted key');
+  assert.equal(cm2.getNativelyApiKey(), undefined, 'empty resave must clear the persisted key');
 });
 
-test('whitespace-only resave is treated as empty (M1 contract)', () => {
+test('whitespace-only resave is treated as empty', () => {
   const env = makeEnv();
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  cm.setSonioxApiKey('sk-real-soniox-LIVE-abc');
-  cm.setSonioxApiKey('   '); // user typed only whitespace
+  cm.setNativelyApiKey('sk-nv-real-abc');
+  cm.setNativelyApiKey('   '); // user typed only whitespace
   const cm2 = freshManager(env);
-  assert.equal(cm2.getSonioxApiKey(), undefined, 'whitespace-only input must clear the stored key');
+  assert.equal(cm2.getNativelyApiKey(), undefined, 'whitespace-only input must clear the stored key');
 });
 
-test('setSttProvider round-trip + persistence status (M2 contract)', () => {
+test('setSttProvider round-trip + persistence status', () => {
   const env = makeEnv();
   env.state.keyringAvailable = false;
 
   const cm = freshManager(env);
-  const persisted = cm.setSttProvider('soniox');
+  const persisted = cm.setSttProvider('local-whisper');
   assert.equal(persisted, true, 'setSttProvider must return the persistence boolean');
-  assert.equal(cm.getSttProvider(), 'soniox');
+  assert.equal(cm.getSttProvider(), 'local-whisper');
 
   const cm2 = freshManager(env);
-  assert.equal(cm2.getSttProvider(), 'soniox', 'STT provider selection must survive restart');
+  assert.equal(cm2.getSttProvider(), 'local-whisper', 'STT provider selection must survive restart');
 });
 
-test('setSttProvider returns false when the disk write fails (M2 contract — mirrors STT key guard)', () => {
+test('setSttProvider returns false when the disk write fails (mirrors the persistence guard)', () => {
   const env = makeEnv();
   env.state.keyringAvailable = false;
 
@@ -288,25 +264,11 @@ test('setSttProvider returns false when the disk write fails (M2 contract — mi
   // Force a real write failure (EACCES) — the setter must report it.
   fs.chmodSync(env.userData, 0o500);
   try {
-    const persisted = cm.setSttProvider('deepgram');
+    const persisted = cm.setSttProvider('local-whisper');
     assert.equal(persisted, false, 'setSttProvider must return false on write failure');
   } finally {
     fs.chmodSync(env.userData, 0o700);
   }
-});
-
-test('getStoredSttKeyForProvider dispatches the persisted key by provider (P1 contract)', () => {
-  const env = makeEnv();
-  env.state.keyringAvailable = false;
-
-  const cm = freshManager(env);
-  cm.setDeepgramApiKey('sk-dg-LIVE-1234');
-  cm.setSonioxApiKey('sk-sn-LIVE-5678');
-
-  assert.equal(cm.getStoredSttKeyForProvider('deepgram'), 'sk-dg-LIVE-1234');
-  assert.equal(cm.getStoredSttKeyForProvider('soniox'), 'sk-sn-LIVE-5678');
-  assert.equal(cm.getStoredSttKeyForProvider('groq'), undefined, 'unset provider must return undefined');
-  assert.equal(cm.getStoredSttKeyForProvider('openai'), undefined);
 });
 
 test('process.platform is NOT in the fallback key material (P5 hardening)', () => {
@@ -326,23 +288,16 @@ test('process.platform is NOT in the fallback key material (P5 hardening)', () =
   assert.doesNotMatch(body, /process\.platform/, 'process.platform must not appear inside getFallbackKey body');
 });
 
-test('STT key setter source normalizes empty string to undefined (P2 source guard)', () => {
+test('setNativelyApiKey source normalizes empty string to undefined', () => {
   const src = fs.readFileSync(
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../CredentialsManager.ts'),
     'utf8',
   );
-  for (const { name, setter } of STT_KEY_SETTERS) {
-    // Find the setter body and confirm it contains `trimmed || undefined`.
-    const idx = src.indexOf(`public ${setter}(`);
-    assert.ok(idx >= 0, `${setter} must exist in source`);
-    const end = src.indexOf('\n    public ', idx + 1);
-    const body = end > idx ? src.slice(idx, end) : src.slice(idx, idx + 500);
-    assert.match(
-      body,
-      /trimmed\s*\|\|\s*undefined/,
-      `${name} setter (${setter}) must normalize empty input to undefined`,
-    );
-  }
+  const idx = src.indexOf('public setNativelyApiKey(');
+  assert.ok(idx >= 0, 'setNativelyApiKey must exist in source');
+  const end = src.indexOf('\n    public ', idx + 1);
+  const body = end > idx ? src.slice(idx, end) : src.slice(idx, idx + 500);
+  assert.match(body, /trimmed\s*\|\|\s*undefined/, 'setNativelyApiKey must normalize empty input to undefined');
 });
 
 test('LLM key setter source normalizes empty string to undefined (M-2 follow-up — matches STT pattern)', () => {
@@ -380,47 +335,30 @@ test('LLM key setters: empty-string resave clears the stored key (M-2 behavioral
   assert.equal(cm2.getGeminiApiKey(), undefined, 'empty resave must clear the persisted LLM key');
 });
 
-test('local-whisper is in the set-stt-provider IPC + preload + types unions (P4 contract)', () => {
+test('get-stt-provider IPC always returns local-whisper (fixed provider)', () => {
   const ipc = fs.readFileSync(
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../ipcHandlers.ts'),
     'utf8',
   );
-  // The handler signature must include 'local-whisper'.
-  const handlerStart = ipc.indexOf("safeHandle(\n    'set-stt-provider'");
-  assert.ok(handlerStart >= 0, 'set-stt-provider IPC handler must exist');
-  const handlerEnd = ipc.indexOf("safeHandle(", handlerStart + 1);
-  const handlerBlock = handlerEnd > handlerStart ? ipc.slice(handlerStart, handlerEnd) : ipc.slice(handlerStart, handlerStart + 1500);
-  assert.match(handlerBlock, /'local-whisper'/, 'set-stt-provider IPC handler union must include local-whisper');
+  // The handler body must hard-code local-whisper (no provider choice remains).
+  const handlerStart = ipc.indexOf("safeHandle('get-stt-provider'");
+  assert.ok(handlerStart >= 0, 'get-stt-provider IPC handler must exist');
+  const handlerEnd = ipc.indexOf('\n  });', handlerStart + 1);
+  const handlerBlock = handlerEnd > handlerStart ? ipc.slice(handlerStart, handlerEnd) : ipc.slice(handlerStart, handlerStart + 500);
+  assert.match(handlerBlock, /'local-whisper'/, 'get-stt-provider IPC handler must return local-whisper');
+  assert.doesNotMatch(handlerBlock, /'soniox'|'deepgram'|'natively'|'openai'|'groq'|'elevenlabs'|'azure'|'ibm'|'watson'/, 'no cloud provider may remain in the get-stt-provider handler');
 
   const preload = fs.readFileSync(
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../preload.ts'),
     'utf8',
   );
-  assert.match(preload, /'local-whisper'/, 'preload setSttProvider union must include local-whisper');
+  assert.match(preload, /getSttProvider: \(\) => ipcRenderer\.invoke\('get-stt-provider'\)/, 'preload must expose getSttProvider');
 
   const types = fs.readFileSync(
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../src/types/electron.d.ts'),
     'utf8',
   );
-  assert.match(types, /setSttProvider[^]*'local-whisper'/, 'electron.d.ts setSttProvider union must include local-whisper');
-});
-
-test('SettingsOverlay sends USE_STORED sentinel when input empty but key on disk (P1 renderer guard)', () => {
-  const src = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../src/components/SettingsOverlay.tsx'),
-    'utf8',
-  );
-  // The sentinel constant must appear in the renderer (it matches what the IPC resolves).
-  assert.match(src, /__USE_STORED__/, 'SettingsOverlay must reference the USE_STORED sentinel');
-  // The handleTestSttConnection function must branch on the stored-key flags
-  // and prefer the sentinel over the misleading 'Please enter an API key first'.
-  const fnStart = src.indexOf('const handleTestSttConnection');
-  assert.ok(fnStart >= 0, 'handleTestSttConnection must exist');
-  // Capture a generous 4000-char window — the function body is ~50 lines.
-  const fnBody = src.slice(fnStart, fnStart + 4000);
-  assert.match(fnBody, /hasStoredStt[A-Za-z]+Key/, 'handleTestSttConnection must consult hasStored*Key flags');
-  assert.match(fnBody, /apiKeyToSend/, 'handleTestSttConnection must use the apiKeyToSend variable');
-  assert.doesNotMatch(fnBody, /'Please enter an API key first'/, 'misleading "Please enter an API key first" message must be removed');
+  assert.match(types, /getSttProvider: \(\) => Promise<string>/, 'electron.d.ts must expose getSttProvider');
 });
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -438,8 +376,8 @@ test('PR #370: keyring AVAILABLE but encryptString throws → save falls through
   env.state.encryptShouldThrow = true;
 
   const cm = freshManager(env);
-  const SECRET = 'dg-LIVE-PR370-FALLTHROUGH-abc123';
-  const persisted = cm.setDeepgramApiKey(SECRET);
+  const SECRET = 'nv-LIVE-PR370-FALLTHROUGH-abc123';
+  const persisted = cm.setSttProvider('local-whisper');
 
   // CRITICAL: the save MUST succeed (true), NOT fail (false). The user entered a
   // key, sees "Saved" badge, and the key is actually persisted via the fallback.
@@ -452,7 +390,7 @@ test('PR #370: keyring AVAILABLE but encryptString throws → save falls through
 
   // Verify a fresh cold-start loads the secret from the fallback.
   const cm2 = freshManager(env);
-  assert.equal(cm2.getDeepgramApiKey(), SECRET,
+  assert.equal(cm2.getNativelyApiKey(), SECRET,
     'a saved-via-fallback key must survive a restart');
 });
 
@@ -462,7 +400,7 @@ test('PR #370: keyring-throws save leaves NO stale credentials.enc on disk', () 
   env.state.encryptShouldThrow = true;
 
   const cm = freshManager(env);
-  cm.setDeepgramApiKey('dg-LIVE-PR370-CLEANUP-xyz');
+  cm.setNativelyApiKey('nv-LIVE-PR370-CLEANUP-xyz');
 
   // The stale keyring file (if any pre-existed) must have been removed before
   // the fallback write returned. Otherwise loadCredentials() would read it on
@@ -482,7 +420,7 @@ test('PR #370: loadCredentials detects stale-keyring state via mtime and unlinks
   const fallbackPath = path.join(env.userData, 'credentials.fallback.enc');
   const OLD_TIME = new Date('2026-01-01T00:00:00Z');
   const NEW_TIME = new Date('2026-07-01T00:00:00Z');
-  fs.writeFileSync(keyringPath, Buffer.from('KR{"deepgramApiKey":"OLD-STALE-VALUE"}'));
+  fs.writeFileSync(keyringPath, Buffer.from('KR{"nativelyApiKey":"OLD-STALE-VALUE"}'));
   fs.writeFileSync(fallbackPath, Buffer.from('garbage-encrypted-blob'));
   fs.utimesSync(keyringPath, OLD_TIME, OLD_TIME);
   fs.utimesSync(fallbackPath, NEW_TIME, NEW_TIME);
@@ -509,7 +447,7 @@ test('PR #370: loadCredentials does NOT discard a fresh keyring when fallback is
   const fallbackPath = path.join(env.userData, 'credentials.fallback.enc');
   const NEW_TIME = new Date('2026-07-01T00:00:00Z');
   const OLD_TIME = new Date('2026-01-01T00:00:00Z');
-  fs.writeFileSync(keyringPath, Buffer.from('KR{"deepgramApiKey":"CURRENT-VALID-VIA-KEYRING"}'));
+  fs.writeFileSync(keyringPath, Buffer.from('KR{"nativelyApiKey":"CURRENT-VALID-VIA-KEYRING"}'));
   fs.writeFileSync(fallbackPath, Buffer.from('garbage-from-old-machine'));
   fs.utimesSync(keyringPath, NEW_TIME, NEW_TIME);
   fs.utimesSync(fallbackPath, OLD_TIME, OLD_TIME);
@@ -520,6 +458,6 @@ test('PR #370: loadCredentials does NOT discard a fresh keyring when fallback is
 
   assert.ok(fs.existsSync(keyringPath),
     'a fresher keyring must NOT be discarded just because a stale fallback exists alongside it');
-  assert.equal(cm.getDeepgramApiKey(), 'CURRENT-VALID-VIA-KEYRING',
+  assert.equal(cm.getNativelyApiKey(), 'CURRENT-VALID-VIA-KEYRING',
     'the keyring path must load the current value (not fall through to the fallback)');
 });

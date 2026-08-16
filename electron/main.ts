@@ -20,12 +20,6 @@ import { MeetingLifecycleQueue, type MeetingLifecycleState } from "./audio/meeti
 import { MeetingQuestionTrigger } from "./audio/meetingQuestionTrigger"
 import { autoUpdater } from "electron-updater"
 
-import {
-  classifyServiceAccountFile,
-  describeServiceAccountRejection,
-  type ServiceAccountVerdict,
-} from "./services/googleServiceAccount"
-
 // Override global dns.lookup to resolve macOS system resolver issues with api.natively.software
 const originalLookup = dns.lookup;
 dns.lookup = function(hostname: any, options: any, callback: any) {
@@ -1222,22 +1216,16 @@ import { SystemAudioCapture } from "./audio/SystemAudioCapture"
 import { MicrophoneCapture } from "./audio/MicrophoneCapture"
 import { AudioDevices } from "./audio/AudioDevices"
 import { loadNativeModule } from "./audio/nativeModuleLoader"
-import { GoogleSTT } from "./audio/GoogleSTT"
-import { RestSTT } from "./audio/RestSTT"
-import { DeepgramStreamingSTT } from "./audio/DeepgramStreamingSTT"
+import { LocalWhisperSTT } from "./audio/LocalWhisperSTT"
 import { isIntelligenceFlagEnabled } from "./intelligence/intelligenceFlags"
-import { SonioxStreamingSTT } from "./audio/SonioxStreamingSTT"
-import { ElevenLabsStreamingSTT } from "./audio/ElevenLabsStreamingSTT"
-import { OpenAIStreamingSTT } from "./audio/OpenAIStreamingSTT"
-import { NativelyProSTT } from "./audio/NativelyProSTT"
 import { ThemeManager } from "./ThemeManager"
 import { RAGManager } from "./rag/RAGManager"
 import { DatabaseManager } from "./db/DatabaseManager"
 import { warmupIntentClassifier } from "./llm"
 
-/** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT) & {
-  finalize?: () => void;
+/** STT is fixed to the local Whisper provider — cloud STT was removed. */
+type STTProvider = LocalWhisperSTT & {
+  finalize?: () => void | Promise<void>;
   setAudioChannelCount?: (count: number) => void;
   notifySpeechEnded?: () => void;
 };
@@ -1632,13 +1620,23 @@ export class AppState {
             if (sys && MODEL_CATALOG_IDS.has(sys)) modelIds.add(sys);
           }
 
-          // Which model to warm: mic-channel > global (mic is the user's own
-          // voice — most latency-critical). The preloader is single-slot so we
-          // pick the highest-priority cached candidate.
+          // Which model to warm: system-channel > mic-channel > global.
+          // In per-channel mode the interviewer/system model is the latency-
+          // critical one — it's typically the large model (e.g. Large Turbo,
+          // ~2.8 GB) that cold-loads at meeting start and blocks system
+          // transcription while loading. The mic model is usually a small
+          // model (e.g. whisper-tiny.en) that warms in ~1s anyway, so it
+          // doesn't need the single-slot preloader first. Without per-channel
+          // mode the global model is the only candidate. The preloader is
+          // single-slot so we pick the highest-priority cached candidate.
           const micOverride = settingsManager.get('localWhisperPerChannelEnabled')
             ? (settingsManager.get('localWhisperModelMic') ?? '')
             : '';
+          const sysOverride = settingsManager.get('localWhisperPerChannelEnabled')
+            ? (settingsManager.get('localWhisperModelSystem') ?? '')
+            : '';
           const preloadPriority = [
+            sysOverride && MODEL_CATALOG_IDS.has(sysOverride) ? sysOverride : '',
             micOverride && MODEL_CATALOG_IDS.has(micOverride) ? micOverride : '',
             modelId,
           ].filter(Boolean);
@@ -3103,141 +3101,27 @@ export class AppState {
   }
 
   private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
-    const { CredentialsManager } = require('./services/CredentialsManager');
-    const sttProvider = CredentialsManager.getInstance().getSttProvider();
+    const sttProvider = 'local-whisper';
     const sttLanguage = CredentialsManager.getInstance().getSttLanguage();
 
-    // 'none' means the user has explicitly disabled STT (no provider selected).
-    // Return null so the pipeline skips STT without falling back to Google.
-    if (sttProvider === 'none') {
-      console.log(`[Main] STT provider is 'none' — audio capture will proceed but transcription is disabled.`);
-      return null;
+    const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
+    const sm = SettingsManager.getInstance();
+    const globalModel = sm.get('localWhisperModel') ?? 'Xenova/whisper-tiny.en';
+    // Per-channel override: when enabled the two STT instances may load
+    // different models (e.g. Moonshine Tiny for mic, Moonshine Base for
+    // system audio). Falls back to globalModel if the per-channel slot is
+    // empty or the feature is disabled.
+    let modelId = globalModel;
+    if (sm.get('localWhisperPerChannelEnabled')) {
+      const override = speaker === 'interviewer'
+        ? sm.get('localWhisperModelSystem')
+        : sm.get('localWhisperModelMic');
+      if (override) modelId = override;
     }
-
-    let stt: STTProvider;
-
-    if (sttProvider === 'natively') {
-      const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
-      if (!nativelyKey) {
-        // Natively is Coming Soon — no key means degrade gracefully like every other provider
-        console.warn(`[Main] No Natively API Key configured for ${speaker}, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      } else {
-        // 'system' for interviewer (system audio), 'mic' for user (microphone).
-        // The server uses ${key}:${channel} as the session key so both streams
-        // can coexist without triggering concurrent_session_blocked.
-        //
-        // Phase 7/8: pass appVersion + platform for the regional-relay
-        // session-create body. The class reads the relay feature flags from
-        // SettingsManager itself and derives the control-plane base URL from
-        // its own host, so the construction site stays tiny. The relay path is
-        // flag-gated OFF by default — this is inert until regionalSttRelayEnabled.
-        stt = new NativelyProSTT(
-          nativelyKey,
-          speaker === 'interviewer' ? 'system' : 'mic',
-          {
-            appVersion: app.getVersion(),
-            platform: process.platform === 'darwin' ? 'mac'
-              : process.platform === 'win32' ? 'windows'
-              : 'linux',
-          },
-        );
-      }
-    } else if (sttProvider === 'deepgram') {
-      const apiKey = CredentialsManager.getInstance().getDeepgramApiKey();
-      if (apiKey) {
-        console.log(`[Main] Using DeepgramStreamingSTT for ${speaker}`);
-        const dg = new DeepgramStreamingSTT(apiKey);
-        // Opt-in diarization (#3): only on the remote/system channel ('interviewer'), where
-        // multiple people may speak. The mic channel is always the local user ('me'), so
-        // diarizing it adds cost with no benefit. Default OFF via flag.
-        try {
-          if (speaker === 'interviewer' && isIntelligenceFlagEnabled('speakerDiarizationV1')) {
-            dg.setDiarization(true);
-          }
-        } catch { /* flag read non-fatal */ }
-        stt = dg;
-      } else {
-        console.warn(`[Main] No API key for Deepgram STT, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      }
-    } else if (sttProvider === 'soniox') {
-      const apiKey = CredentialsManager.getInstance().getSonioxApiKey();
-      if (apiKey) {
-        console.log(`[Main] Using SonioxStreamingSTT for ${speaker}`);
-        stt = new SonioxStreamingSTT(apiKey);
-      } else {
-        console.warn(`[Main] No API key for Soniox STT, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      }
-    } else if (sttProvider === 'elevenlabs') {
-      const apiKey = CredentialsManager.getInstance().getElevenLabsApiKey();
-      if (apiKey) {
-        console.log(`[Main] Using ElevenLabsStreamingSTT for ${speaker}`);
-        stt = new ElevenLabsStreamingSTT(apiKey);
-      } else {
-        console.warn(`[Main] No API key for ElevenLabs STT, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      }
-    } else if (sttProvider === 'openai') {
-      // OpenAI: WebSocket Realtime (gpt-4o-transcribe → gpt-4o-mini-transcribe) with whisper-1 REST fallback.
-      // If a custom OpenAI-compatible base URL is configured (e.g. Speaches), the STT class
-      // skips the Realtime WS path and uses REST against the custom endpoint.
-      const apiKey = CredentialsManager.getInstance().getOpenAiSttApiKey();
-      const baseUrl = CredentialsManager.getInstance().getOpenAiSttBaseUrl();
-      if (apiKey) {
-        console.log(`[Main] Using OpenAIStreamingSTT for ${speaker}${baseUrl ? ` (custom endpoint: ${baseUrl})` : ' (WebSocket+REST fallback)'}`);
-        stt = new OpenAIStreamingSTT(apiKey, baseUrl);
-      } else {
-        console.warn(`[Main] No API key for OpenAI STT, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      }
-    } else if (sttProvider === 'groq' || sttProvider === 'azure' || sttProvider === 'ibmwatson') {
-      let apiKey: string | undefined;
-      let region: string | undefined;
-      let modelOverride: string | undefined;
-
-      if (sttProvider === 'groq') {
-        apiKey = CredentialsManager.getInstance().getGroqSttApiKey();
-        modelOverride = CredentialsManager.getInstance().getGroqSttModel();
-      } else if (sttProvider === 'azure') {
-        apiKey = CredentialsManager.getInstance().getAzureApiKey();
-        region = CredentialsManager.getInstance().getAzureRegion();
-      } else if (sttProvider === 'ibmwatson') {
-        apiKey = CredentialsManager.getInstance().getIbmWatsonApiKey();
-        region = CredentialsManager.getInstance().getIbmWatsonRegion();
-      }
-
-      if (apiKey) {
-        console.log(`[Main] Using RestSTT (${sttProvider}) for ${speaker}`);
-        stt = new RestSTT(sttProvider, apiKey, modelOverride, region);
-      } else {
-        console.warn(`[Main] No API key for ${sttProvider} STT, falling back to GoogleSTT`);
-        stt = new GoogleSTT(speaker);
-      }
-    } else if (sttProvider === 'local-whisper') {
-      const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
-      const sm = SettingsManager.getInstance();
-      const globalModel = sm.get('localWhisperModel') ?? 'Xenova/whisper-tiny.en';
-      // Per-channel override: when enabled the two STT instances may load
-      // different models (e.g. Moonshine Tiny for mic, Moonshine Base for
-      // system audio). Falls back to globalModel if the per-channel slot is
-      // empty or the feature is disabled.
-      let modelId = globalModel;
-      if (sm.get('localWhisperPerChannelEnabled')) {
-        const override = speaker === 'interviewer'
-          ? sm.get('localWhisperModelSystem')
-          : sm.get('localWhisperModelMic');
-        if (override) modelId = override;
-      }
-      console.log(`[Main] Using LocalWhisperSTT for ${speaker}, model: ${modelId}`);
-      const lws = new LocalWhisperSTT(modelId);
-      // Channel label disambiguates the two concurrent instances in latency logs.
-      lws.setChannel(speaker === 'interviewer' ? 'system' : 'mic');
-      stt = lws as any;
-    } else {
-      stt = new GoogleSTT(speaker);
-    }
+    console.log(`[Main] Using LocalWhisperSTT for ${speaker}, model: ${modelId}`);
+    const stt: STTProvider = new LocalWhisperSTT(modelId);
+    // Channel label disambiguates the two concurrent instances in latency logs.
+    stt.setChannel(speaker === 'interviewer' ? 'system' : 'mic');
 
     stt.setRecognitionLanguage(sttLanguage);
 
@@ -3370,6 +3254,21 @@ export class AppState {
       const isQuotaError = err.message.toLowerCase().includes('transcription_quota_exceeded')
         || err.message.toLowerCase().includes('quota');
 
+      // A local ONNX/model error is deterministic. Retrying the same worker
+      // only hides the actionable failure behind a reconnecting state.
+      const isLocalModelError = sttProvider === 'local-whisper';
+      if (isLocalModelError) {
+        _consecutiveErrors = 0;
+        _lastState = 'failed';
+        this.sendSttStatus({
+          state: 'failed',
+          provider: sttProvider,
+          error: errorMessage,
+          channel: speaker,
+        } as SttStatusPayload);
+        return;
+      }
+
       if (isAuthError) {
         _consecutiveErrors = 0;
         _lastState = 'failed';
@@ -3425,55 +3324,13 @@ export class AppState {
       }
     });
 
-    // Non-fatal telemetry from providers (e.g. OpenAIStreamingSTT emits this
-    // when the pre-session ring buffer evicts leading audio while waiting for
-    // the WebSocket handshake). Surface it in the main-process log so the
-    // signal isn't silently dropped — the event is informational, not a status
-    // change, so we don't push it through the stt-status channel.
+    // Non-fatal telemetry from providers. Surface it in the main-process log
+    // so the signal isn't silently dropped — the event is informational, not a
+    // status change, so we don't push it through the stt-status channel.
     stt.on('warning', (w: { code?: string; message?: string; droppedBytes?: number }) => {
       console.warn(`[Main] STT (${speaker}) warning: ${w?.code ?? 'unknown'}`,
         { provider: sttProvider, message: w?.message, droppedBytes: w?.droppedBytes });
     });
-
-    // Auto language detection: NativelyProSTT emits 'languageDetected' when the
-    // backend resolves the language from the first audio batch. Notify the renderer
-    // so the settings UI can show what was detected.
-    if (stt instanceof NativelyProSTT) {
-      stt.on('connected', () => {
-        _consecutiveErrors = 0;
-        if (_lastState !== 'connected') {
-          _lastState = 'awaiting-audio';
-          this.sendSttStatus({
-            state: 'awaiting-audio',
-            provider: sttProvider,
-            channel: speaker,
-          } as SttStatusPayload);
-        }
-      });
-
-      stt.on('languageDetected', (bcp47: string) => {
-        console.log(`[Main] STT language auto-detected (${speaker}): ${bcp47}`);
-        const helper = this.getWindowHelper();
-        this.sendToWindow(helper.getMainWindow(), 'stt-language-auto-detected', bcp47);
-        this.sendToWindow(helper.getLauncherWindow(), 'stt-language-auto-detected', bcp47);
-      });
-
-      // Persistent-reconnect signal: NativelyProSTT now retries indefinitely
-      // with a 30s backoff cap, but we want the user to know after ~5 attempts
-      // (~30–90s of dead transcript) that the issue is sustained, not a blip.
-      // Reuse the stt-status channel with state='reconnecting' and a higher
-      // attempts count so the renderer's existing banner picks it up.
-      stt.on('persistent-reconnect', (info: { attempts: number }) => {
-        console.warn(`[Main] STT persistent reconnect (${speaker}): ${info.attempts} consecutive attempts.`);
-        this.sendSttStatus( {
-          state: 'reconnecting',
-          provider: sttProvider,
-          error: `Reconnecting to transcription service — ${info.attempts} consecutive attempts. Check your network connection.`,
-          channel: speaker,
-          reconnectAttempts: info.attempts,
-        } as SttStatusPayload);
-      });
-    }
 
     // B2: Emit 'awaiting-audio' once the STT provider is wired up but before
     // any audio has flowed. Renderers that joined mid-session sync to this
@@ -5555,11 +5412,11 @@ export class AppState {
     }
   }
 
-  public finalizeMicSTT(): void {
+  public async finalizeMicSTT(): Promise<void> {
     // We only want to finalize the user microphone, because the context is Manual Answer
     if (this.googleSTT_User?.finalize) {
       console.log('[Main] Finalizing STT');
-      this.googleSTT_User.finalize();
+      await this.googleSTT_User.finalize();
     }
   }
 
@@ -6429,54 +6286,13 @@ export class AppState {
 
 
 
-  /**
-   * Adopt a Google service-account key file for Speech-to-Text.
-   *
-   * Adopts NOTHING unless the file parses as a real service-account key.
-   * `new SpeechClient({ keyFilename })` does not validate at construction — a
-   * bad path throws later, from inside the STT stream and again from the
-   * `before-quit` teardown, which reads as a fatal app crash rather than a bad
-   * setting. Validating here keeps a stale, mistyped or wrong-JSON path from
-   * ever reaching the SDK, and leaves any previously-working credential in
-   * place instead of clobbering it with a broken one.
-   *
-   * The verdict is returned rather than a bare boolean so callers can tell a
-   * POSITIVE rejection ("this json is an OAuth client secret") from a failure
-   * to read ("the volume is not mounted"). Callers must not delete persisted
-   * state on the latter — see googleServiceAccount.ts.
-   */
-  public updateGoogleCredentials(keyPath: string): ServiceAccountVerdict {
-    const verdict = classifyServiceAccountFile(keyPath);
-    if (!verdict.usable) {
-      console.error(
-        `[AppState] Ignoring Google Service Account path (${verdict.reason}`
-        + `${verdict.detail ? `: ${verdict.detail}` : ''}): ${keyPath}`,
-      );
-      return verdict;
-    }
-
-    console.log(`[AppState] Updating Google Credentials to: ${keyPath}`);
-    // Set global environment variable so new instances pick it up
-    process.env.GOOGLE_APPLICATION_CREDENTIALS = keyPath;
-
-    if (this.googleSTT) {
-      this.googleSTT.setCredentials(keyPath);
-    }
-
-    if (this.googleSTT_User) {
-      this.googleSTT_User.setCredentials(keyPath);
-    }
-    return verdict;
-  }
-
   public setRecognitionLanguage(key: string): void {
     console.log(`[AppState] Setting recognition language to: ${key}`);
     const { CredentialsManager } = require('./services/CredentialsManager');
     CredentialsManager.getInstance().setSttLanguage(key);
 
-    // 'auto' is only meaningful for NativelyProSTT — other providers fall back to en-US.
-    const sttProvider = CredentialsManager.getInstance().getSttProvider();
-    const effectiveKey = (key === 'auto' && sttProvider !== 'natively') ? 'english-us' : key;
+    // Local Whisper does not support the 'auto' sentinel — map it to en-US.
+    const effectiveKey = key === 'auto' ? 'english-us' : key;
 
     this.googleSTT?.setRecognitionLanguage(effectiveKey);
     this.googleSTT_User?.setRecognitionLanguage(effectiveKey);
@@ -7790,69 +7606,9 @@ async function initializeApp() {
   const { sendAnonymousInstallPing } = require('./services/InstallPingManager');
   sendAnonymousInstallPing();
 
-  // Load the Google Service Account key for Speech-to-Text: the persisted path
-  // first, then GOOGLE_APPLICATION_CREDENTIALS (set in a terminal but not for a
-  // Spotlight launch).
-  //
-  // Each candidate is tried IN TURN, not picked with `||` and then validated.
-  // A `||` picks the store's value whenever it is non-empty — including when it
-  // is stale — so a user with a moved key file and a WORKING env var would have
-  // the env var never evaluated and (worse, in the previous revision of this
-  // block) deleted. Trying them in order means a bad first candidate costs
-  // nothing.
-  //
-  // Eviction is limited to DEFINITE rejections. "Cannot read it" is not "it is
-  // gone": a key on an unmounted external volume or an unconnected network share
-  // reports ENOENT exactly like a deleted file, and deleting the stored path
-  // there would destroy a credential that comes back when the volume mounts.
-  // See googleServiceAccount.ts.
-  {
-    const cm = () => CredentialsManager.getInstance();
-    const candidates: Array<{ source: 'store' | 'env'; path: string }> = [];
-    const storedPath = cm().getGoogleServiceAccountPath();
-    const envPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-    if (storedPath) candidates.push({ source: 'store', path: storedPath });
-    if (envPath && envPath !== storedPath) candidates.push({ source: 'env', path: envPath });
-
-    let adoptedPath: string | null = null;
-    for (const candidate of candidates) {
-      const verdict = appState.updateGoogleCredentials(candidate.path);
-      if (verdict.usable) {
-        console.log(`[Init] Loaded Google Service Account path from the ${candidate.source}`);
-        adoptedPath = candidate.path;
-        break;
-      }
-      // Definite rejection → drop it so the next boot doesn't retry a path we
-      // KNOW is wrong (this is what evicts the .env.example placeholder that
-      // older builds persisted). Indefinite → leave everything alone.
-      if (verdict.definite) {
-        console.warn(
-          `[Init] Discarding unusable Google Service Account path from the ${candidate.source} `
-          + `(${verdict.reason}): ${describeServiceAccountRejection(verdict.reason)}`,
-        );
-        if (candidate.source === 'store') {
-          cm().setGoogleServiceAccountPath('');
-        } else {
-          delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
-        }
-      } else {
-        console.warn(
-          `[Init] Google Service Account path from the ${candidate.source} is not readable right now; `
-          + 'keeping it for the next launch (it may be on a volume that is not mounted yet)',
-        );
-      }
-    }
-
-    if (adoptedPath) {
-      // Persist an env-var-sourced path so Spotlight launches also work later.
-      if (cm().getGoogleServiceAccountPath() !== adoptedPath) {
-        cm().setGoogleServiceAccountPath(adoptedPath);
-      }
-      // Keep the env var in sync with what we actually adopted, so the Google
-      // SDK's own ADC lookup cannot pick a different (rejected) file.
-      process.env.GOOGLE_APPLICATION_CREDENTIALS = adoptedPath;
-    }
-  }
+  // Google Speech-to-Text was removed — cloud STT providers no longer exist.
+  // Local Whisper needs no service-account credential, so no adoption block
+  // runs here. (A stale GOOGLE_APPLICATION_CREDENTIALS env var is harmless.)
 
   console.log("App is ready")
 

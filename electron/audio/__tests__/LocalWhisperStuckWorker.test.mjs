@@ -128,6 +128,49 @@ test('source: worker exit handler resets streaming state and emits an error', ()
   );
 });
 
+test('source: exit handler emits on non-zero exit even without an in-flight task', () => {
+  // A model-load crash in the worker exits non-zero while nothing is in
+  // flight. Pre-fix that case was silent (emit only when hadInFlight), so
+  // stt-status stayed 'awaiting-audio' forever — indistinguishable from a
+  // genuinely silent capture. The emit must be unconditional on the
+  // non-zero branch (the code===0 clean-shutdown path returns first).
+  const exitBlock = extractHandlerBody(source, 'exit');
+  assert.ok(exitBlock, 'exit handler body must be locatable');
+  assert.match(
+    exitBlock,
+    /if\s*\(code\s*===\s*0\)/,
+    'exit handler must return early on clean shutdown',
+  );
+  const afterCleanReturn = exitBlock.slice(exitBlock.indexOf('if (code === 0)'));
+  assert.match(
+    afterCleanReturn,
+    /this\.emit\(\s*['"]error['"]/,
+    'non-zero exit must emit an error regardless of hadInFlight',
+  );
+  assert.doesNotMatch(
+    afterCleanReturn.slice(afterCleanReturn.indexOf('this.emit')),
+    /hadInFlight\s*\)\s*\{/,
+    'the error emit must not be gated behind hadInFlight',
+  );
+});
+
+test('source: inference worker errors are emitted instead of becoming no-speech', () => {
+  const errorBranch = source.slice(source.indexOf("msg.type === 'error'"));
+  assert.match(errorBranch, /const error = new Error\(msg\.message\)/);
+  assert.match(
+    errorBranch,
+    /this\.emit\(\s*['"]error['"]\s*,\s*error\)/,
+    'task-specific inference errors must preserve the worker message',
+  );
+  assert.match(
+    errorBranch,
+    /completeFinalTask\(error\)/,
+    'finalization must reject when inference fails',
+  );
+  assert.ok(errorBranch.indexOf('const error = new Error(msg.message)') > errorBranch.indexOf("if (msg.message.includes('Failed to load model'))"));
+  assert.match(errorBranch, /else\s*\{/);
+});
+
 test('source: worker error handler also resets streaming in-flight state', () => {
   // Pre-fix the error handler only emitted an error but left the loop pinned.
   // Guard the fix is still in place after future refactors.

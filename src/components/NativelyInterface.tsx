@@ -26,6 +26,7 @@ import {
   mergeRollingTranscriptPartial,
 } from '../../electron/utils/rollingTranscriptState.ts';
 import { categorizeSttError } from '../lib/sttErrorMapper';
+import { shouldShowSttSummaryPill as shouldShowSttSummaryPillHelper } from '../lib/sttPillVisibility';
 import { splitGistLine, splitGistLineStreaming, collapseBlockGaps } from '../lib/displayMarkup';
 
 import type { SkillSummary } from '../types/electron';
@@ -992,6 +993,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     'connected' | 'reconnecting' | 'failed' | 'awaiting-audio'
   >('awaiting-audio');
   const [sttUserError, setSttUserError] = useState<string>('');
+  const sttUserStatusRef = useRef<typeof sttUserStatus>('awaiting-audio');
+  const sttUserErrorRef = useRef('');
   const [sttUserProvider, setSttUserProvider] = useState<string>('');
   const [sttInterviewerStatus, setSttInterviewerStatus] = useState<
     'connected' | 'reconnecting' | 'failed' | 'awaiting-audio'
@@ -3395,10 +3398,17 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   useEffect(() => {
     return window.electronAPI.onSttStatusChanged((data) => {
       if (data.channel === 'user') {
+        sttUserStatusRef.current = data.state;
         setSttUserStatus(data.state);
         setSttUserProvider(data.provider);
-        if (data.error) setSttUserError(data.error);
-        if (data.state === 'connected') setSttUserError('');
+        if (data.error) {
+          sttUserErrorRef.current = data.error;
+          setSttUserError(data.error);
+        }
+        if (data.state === 'connected') {
+          sttUserErrorRef.current = '';
+          setSttUserError('');
+        }
       } else if (data.channel === 'interviewer') {
         setSttInterviewerStatus(data.state);
         setSttInterviewerProvider(data.provider);
@@ -5754,9 +5764,13 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         setIsManualRecording(false);
         setManualTranscript('');
 
-        window.electronAPI
-          .finalizeMicSTT()
-          .catch((err) => console.error('[NativelyInterface] Failed to send finalizeMicSTT:', err));
+        try {
+          // Local Whisper final inference is asynchronous. Await it so a model
+          // failure reaches the status state before the empty-input decision.
+          await window.electronAPI.finalizeMicSTT();
+        } catch (err) {
+          console.error('[NativelyInterface] Failed to finalize microphone STT:', err);
+        }
 
         const currentAttachments = attachedContext;
         setAttachedContext([]);
@@ -5771,8 +5785,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         manualTranscriptRef.current = '';
 
         if (!question && currentAttachments.length === 0) {
-          if (sttUserStatus === 'failed' && sttUserError) {
-            const errCat = categorizeSttError(sttUserError);
+          const currentSttStatus = sttUserStatusRef.current;
+          const currentSttError = sttUserErrorRef.current;
+          if (currentSttStatus === 'failed' && currentSttError) {
+            const errCat = categorizeSttError(currentSttError);
             setMessages((prev) => [
               ...prev,
               {
@@ -7468,10 +7484,13 @@ Provide only the answer, nothing else.`;
   // suppress the redundant error-tone pill. Reconnecting indication still shows
   // (the banner only fires on terminal/stuck, not transient reconnects).
   const audioFailureBannerActive = systemAudioWarning?.kind === 'audio-capture-failure';
-  const shouldShowSttSummaryPill =
-    (sttSummary.tone === 'error' && !audioFailureBannerActive) ||
-    sttUserStatus === 'reconnecting' ||
-    sttInterviewerStatus === 'reconnecting';
+  const shouldShowSttSummaryPill = shouldShowSttSummaryPillHelper({
+    tone: sttSummary.tone,
+    audioFailureBannerActive,
+    sttUserStatus,
+    sttInterviewerStatus,
+    isMeetingActive,
+  });
   // Whether the vision chip will render (mirrors the IIFE's early-return guard).
   const visionPillFailed = screenContextStatus === 'failed' || !!latestVisionFailureReason;
   const visionPillSucceeded =

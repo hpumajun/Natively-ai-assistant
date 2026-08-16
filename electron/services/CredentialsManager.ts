@@ -57,26 +57,13 @@ export interface StoredCredentials {
     litellmBaseURL?: string;
     /** Manual output ceiling for LiteLLM-proxied models. Unset → Auto (per-model via /model/info). */
     litellmMaxTokens?: number;
-    googleServiceAccountPath?: string;
     customProviders?: CustomProvider[];
     curlProviders?: CurlProvider[];
     defaultModel?: string;
     nativelyApiKey?: string;
-    // STT Provider settings
-    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper';
-    groqSttApiKey?: string;
-    groqSttModel?: string;
-    openAiSttApiKey?: string;
-    /** Custom OpenAI-compatible STT base URL (e.g. self-hosted Speaches).
-     *  Empty / unset → use https://api.openai.com. */
-    openAiSttBaseUrl?: string;
-    deepgramApiKey?: string;
-    elevenLabsApiKey?: string;
-    azureApiKey?: string;
-    azureRegion?: string;
-    ibmWatsonApiKey?: string;
-    ibmWatsonRegion?: string;
-    sonioxApiKey?: string;
+    // STT is fixed to the local Whisper provider — cloud STT was removed.
+    // The field is persisted as 'local-whisper' only.
+    sttProvider?: 'local-whisper';
     sttLanguage?: string;
     aiResponseLanguage?: string;
     // Tavily Search
@@ -243,8 +230,7 @@ export class CredentialsManager {
     /**
      * Emit a privacy-safe snapshot of OS secure-storage availability via the
      * shared TelemetryService. Carries ONLY booleans/enums/platform — never any
-     * key material. Called once at startup and again when an STT key save fails
-     * to persist (so the failure can be correlated with the environment).
+     * key material. Called once at startup.
      *
      * Fields:
      *  - available:   safeStorage.isEncryptionAvailable() — false ⇒ keys won't survive restart
@@ -258,7 +244,7 @@ export class CredentialsManager {
      * event. Respects the telemetry consent gate (the service no-ops when the
      * user disabled telemetry).
      */
-    public emitStorageStatusDiagnostic(phase: 'startup' | 'stt_save_failed'): void {
+    public emitStorageStatusDiagnostic(phase: 'startup'): void {
         try {
             let available = false;
             try { available = safeStorage.isEncryptionAvailable(); } catch { available = false; }
@@ -363,61 +349,14 @@ export class CredentialsManager {
         return this.credentials.litellmMaxTokens;
     }
 
-    public getGoogleServiceAccountPath(): string | undefined {
-        return this.credentials.googleServiceAccountPath;
-    }
-
     public getCustomProviders(): CustomProvider[] {
         return this.credentials.customProviders || [];
     }
 
-    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper' {
-        const provider = this.credentials.sttProvider || 'local-whisper';
-        return provider;
-    }
-
-    public getDeepgramApiKey(): string | undefined {
-        return this.credentials.deepgramApiKey;
-    }
-
-    public getGroqSttApiKey(): string | undefined {
-        return this.credentials.groqSttApiKey;
-    }
-
-    public getGroqSttModel(): string {
-        return this.credentials.groqSttModel || 'whisper-large-v3-turbo';
-    }
-
-    public getOpenAiSttApiKey(): string | undefined {
-        return this.credentials.openAiSttApiKey;
-    }
-
-    public getOpenAiSttBaseUrl(): string | undefined {
-        return this.credentials.openAiSttBaseUrl;
-    }
-
-    public getElevenLabsApiKey(): string | undefined {
-        return this.credentials.elevenLabsApiKey;
-    }
-
-    public getAzureApiKey(): string | undefined {
-        return this.credentials.azureApiKey;
-    }
-
-    public getAzureRegion(): string {
-        return this.credentials.azureRegion || 'eastus';
-    }
-
-    public getIbmWatsonApiKey(): string | undefined {
-        return this.credentials.ibmWatsonApiKey;
-    }
-
-    public getIbmWatsonRegion(): string {
-        return this.credentials.ibmWatsonRegion || 'us-south';
-    }
-
-    public getSonioxApiKey(): string | undefined {
-        return this.credentials.sonioxApiKey;
+    public getSttProvider(): 'local-whisper' {
+        // Cloud STT was removed — any legacy persisted value is silently
+        // migrated to the only remaining provider.
+        return 'local-whisper';
     }
 
     public getTavilyApiKey(): string | undefined {
@@ -634,132 +573,13 @@ export class CredentialsManager {
         console.log('[CredentialsManager] LiteLLM config updated');
     }
 
-    /**
-     * Returns saveCredentials()'s boolean (true = the write actually reached
-     * disk), per the convention documented on the STT key setters below, so the
-     * IPC layer can surface a REAL error instead of a false "Saved".
-     */
-    public setGoogleServiceAccountPath(filePath: string): boolean {
-        if (this.refuseWriteWhileDegraded('set google service account path')) return false;
-        // Empty/whitespace normalizes to `undefined`, not `''` — same convention as
-        // the STT key setters below, so the key is absent from the persisted JSON
-        // rather than present-and-empty. Callers clear the path by passing ''.
-        const trimmed = (filePath || '').trim();
-        this.credentials.googleServiceAccountPath = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log(trimmed
-            ? `[CredentialsManager] Google Service Account path updated (persisted=${persisted})`
-            : `[CredentialsManager] Google Service Account path cleared (persisted=${persisted})`);
-        return persisted;
-    }
-
-    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'natively' | 'local-whisper'): boolean {
+    public setSttProvider(provider: 'local-whisper'): boolean {
+        // Cloud STT was removed — STT is fixed to local Whisper. Always writes
+        // 'local-whisper' so any legacy provider value is migrated on save.
         if (this.refuseWriteWhileDegraded('set stt provider')) return false;
-        this.credentials.sttProvider = provider;
+        this.credentials.sttProvider = 'local-whisper';
         const persisted = this.saveCredentials();
         console.log(`[CredentialsManager] STT Provider set to: ${provider}`);
-        return persisted;
-    }
-
-    // NOTE: the STT key setters return saveCredentials()'s boolean (true = the write
-    // actually reached disk) so the IPC layer can surface a REAL error instead of a
-    // false "Saved" when a write fails. Do not change these back to void.
-    //
-    // Empty/whitespace input is normalized to `undefined` (not `''`) so the canonical
-    // `hasKey = (k?: string) => !!(k && k.trim().length > 0)` check returns false on
-    // reload — matching `setNativelyApiKey` / `setDeepseekApiKey`. The Remove button
-    // (which calls these with `''`) still correctly clears the stored key.
-    public setDeepgramApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set deepgram api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.deepgramApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] Deepgram API Key updated');
-        return persisted;
-    }
-
-    public setGroqSttApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set groq stt api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.groqSttApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] Groq STT API Key updated');
-        return persisted;
-    }
-
-    public setOpenAiSttApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set open ai stt api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.openAiSttApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] OpenAI STT API Key updated');
-        return persisted;
-    }
-
-    public setOpenAiSttBaseUrl(url: string): void {
-        if (this.refuseWriteWhileDegraded('set open ai stt base url')) return;
-        // Store undefined (not empty string) when clearing, so callers can fall back
-        // to the default api.openai.com endpoint with a simple truthiness check.
-        const trimmed = url.trim();
-        this.credentials.openAiSttBaseUrl = trimmed || undefined;
-        this.saveCredentials();
-        console.log(`[CredentialsManager] OpenAI STT Base URL set to: ${trimmed || '(default)'}`);
-    }
-
-    public setGroqSttModel(model: string): void {
-        if (this.refuseWriteWhileDegraded('set groq stt model')) return;
-        this.credentials.groqSttModel = model;
-        this.saveCredentials();
-        console.log(`[CredentialsManager] Groq STT Model set to: ${model}`);
-    }
-
-    public setElevenLabsApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set eleven labs api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.elevenLabsApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] ElevenLabs API Key updated');
-        return persisted;
-    }
-
-    public setAzureApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set azure api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.azureApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] Azure API Key updated');
-        return persisted;
-    }
-
-    public setAzureRegion(region: string): void {
-        if (this.refuseWriteWhileDegraded('set azure region')) return;
-        this.credentials.azureRegion = region;
-        this.saveCredentials();
-        console.log(`[CredentialsManager] Azure Region set to: ${region}`);
-    }
-
-    public setIbmWatsonApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set ibm watson api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.ibmWatsonApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] IBM Watson API Key updated');
-        return persisted;
-    }
-
-    public setIbmWatsonRegion(region: string): void {
-        if (this.refuseWriteWhileDegraded('set ibm watson region')) return;
-        this.credentials.ibmWatsonRegion = region;
-        this.saveCredentials();
-        console.log(`[CredentialsManager] IBM Watson Region set to: ${region}`);
-    }
-
-    public setSonioxApiKey(key: string): boolean {
-        if (this.refuseWriteWhileDegraded('set soniox api key')) return false;
-        const trimmed = (key || '').trim();
-        this.credentials.sonioxApiKey = trimmed || undefined;
-        const persisted = this.saveCredentials();
-        console.log('[CredentialsManager] Soniox API Key updated');
         return persisted;
     }
 
@@ -776,30 +596,6 @@ export class CredentialsManager {
         this.credentials.sttLanguage = language;
         this.saveCredentials();
         console.log(`[CredentialsManager] STT Language set to: ${language}`);
-    }
-
-    /**
-     * Dispatch the persisted STT key for a given provider. Used by the
-     * `test-stt-connection` IPC when the renderer sends the `__USE_STORED__`
-     * sentinel (e.g. post-restart, when the input field is empty but the key is
-     * on disk). Returns `undefined` for unsupported providers or when no key is
-     * stored — caller should branch on the result and surface a clean error to
-     * the renderer.
-     *
-     * NEVER call from a code path that would round-trip the key back into
-     * renderer state — the masked pre-population regression from #318 was
-     * caused by exactly that pattern. This getter is test-time only.
-     */
-    public getStoredSttKeyForProvider(provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox'): string | undefined {
-        switch (provider) {
-            case 'groq':       return this.credentials.groqSttApiKey;
-            case 'openai':     return this.credentials.openAiSttApiKey;
-            case 'deepgram':   return this.credentials.deepgramApiKey;
-            case 'elevenlabs': return this.credentials.elevenLabsApiKey;
-            case 'azure':      return this.credentials.azureApiKey;
-            case 'ibmwatson':  return this.credentials.ibmWatsonApiKey;
-            case 'soniox':     return this.credentials.sonioxApiKey;
-        }
     }
 
     public setAiResponseLanguage(language: string): void {
@@ -1420,51 +1216,4 @@ export class CredentialsManager {
             } catch { /* best-effort */ }
         }
     }
-}
-
-/**
- * Sentinel string the renderer sends when the input field is empty post-restart
- * (the #318 fix intentionally does NOT pre-populate masked values) but the key
- * IS on disk. Resolved at call time in main — the raw key never round-trips
- * back into renderer state, so the masked-key regression cannot recur.
- *
- * Centralized here so the renderer can `require` it from the SAME module that
- * resolves it (ipcHandlers.ts) without duplicating the magic string in two
- * places. The renderer pulls the value via preload.ts if needed in the future;
- * for now both sides hard-code the literal and a source-text guard test pins
- * them against drift.
- */
-export const USE_STORED_KEY_SENTINEL = '__USE_STORED__';
-
-/**
- * Resolve an STT API key coming from the renderer side, applying the
- * `__USE_STORED__` sentinel → persisted-key substitution and validating that
- * the result is non-empty.
- *
- * Return shape is the IPC contract used by `test-stt-connection`:
- *   - `{ ok: true,  apiKey }`       → caller should use `apiKey` against the provider
- *   - `{ ok: false, error }`       → caller should return this directly to the renderer
- *
- * Pure function (no I/O), so it is unit-testable without spinning up Electron.
- * Refactored out of the inline handler in ipcHandlers.ts to make the sentinel
- * resolution contract independently verifiable (M-1 from the pre-release review).
- */
-export function resolveSttTestKey(
-    provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox',
-    apiKey: string | undefined | null,
-): { ok: true; apiKey: string } | { ok: false; error: string } {
-    if (apiKey === USE_STORED_KEY_SENTINEL) {
-        const stored = CredentialsManager.getInstance().getStoredSttKeyForProvider(provider);
-        if (!stored || !stored.trim()) {
-            return {
-                ok: false,
-                error: 'No API key saved for this provider. Please add one in Settings.',
-            };
-        }
-        apiKey = stored;
-    }
-    if (!apiKey || !apiKey.trim()) {
-        return { ok: false, error: 'No API key provided.' };
-    }
-    return { ok: true, apiKey: apiKey.trim() };
 }

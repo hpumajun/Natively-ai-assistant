@@ -91,58 +91,15 @@ test('CredentialsManager exposes isPersistenceAvailable for the STT-key save gua
   assert.match(source, /if \(safeStorage\.isEncryptionAvailable\(\)\) return true;/);
 });
 
-test('STT key IPC handlers warn on the ACTUAL write result, not a capability probe', () => {
-  const source = read('electron/ipcHandlers.ts');
-  assert.match(source, /const sttKeyPersistenceWarning/);
-  // The guard must branch on the real persisted boolean (`!persisted`), NOT on
-  // isPersistenceAvailable() — a capability probe can't see a disk-write failure,
-  // which is how the original false-"Saved" bug slipped through.
-  const guardStart = source.indexOf('const sttKeyPersistenceWarning');
-  const guardBlock = source.slice(guardStart, guardStart + 700);
-  assert.match(guardBlock, /apiKey: string, persisted: boolean/);
-  assert.match(guardBlock, /apiKey\.trim\(\)\.length > 0 && !persisted/);
-  assert.doesNotMatch(guardBlock, /isPersistenceAvailable\(\)/,
-    'guard must use the real write result, not the capability probe');
+// Cloud STT was removed — the STT key setters and their IPC persistence-guard
+// tests were deleted along with it. Only the shared credential-storage
+// machinery (encrypted fallback, migration, diagnostics) remains, covered below.
 
-  // Every STT key save handler must capture the setter's boolean and pass it to
-  // the guard, so a failed disk write surfaces a real error instead of "Saved".
-  const handlers = [
-    'set-groq-stt-api-key',
-    'set-openai-stt-api-key',
-    'set-deepgram-api-key',
-    'set-elevenlabs-api-key',
-    'set-azure-api-key',
-    'set-ibmwatson-api-key',
-    'set-soniox-api-key',
-  ];
-  for (const id of handlers) {
-    const start = source.indexOf(`'${id}'`);
-    assert.ok(start >= 0, `${id} handler should exist`);
-    const block = source.slice(start, start + 1000);
-    assert.match(block, /const persisted = CredentialsManager\.getInstance\(\)\.set\w+\(apiKey\)/,
-      `${id} should capture the setter's persisted result`);
-    assert.match(block, /sttKeyPersistenceWarning\(apiKey, persisted\) \?\? \{ success: true \}/,
-      `${id} should return the persistence-aware result`);
-  }
-});
-
-test('STT key setters return the saveCredentials() boolean (not void)', () => {
-  const source = read('electron/services/CredentialsManager.ts');
-  const setters = [
-    'setDeepgramApiKey', 'setGroqSttApiKey', 'setOpenAiSttApiKey',
-    'setElevenLabsApiKey', 'setAzureApiKey', 'setIbmWatsonApiKey', 'setSonioxApiKey',
-  ];
-  for (const name of setters) {
-    const re = new RegExp(`public ${name}\\(key: string\\): boolean`);
-    assert.match(source, re, `${name} must return boolean`);
-  }
-});
-
-test('CredentialsManager emits a privacy-safe storage-status diagnostic at startup and on STT-save failure', () => {
+test('CredentialsManager emits a privacy-safe storage-status diagnostic at startup', () => {
   const source = read('electron/services/CredentialsManager.ts');
 
-  // A single emitter that both call sites reuse.
-  assert.match(source, /public emitStorageStatusDiagnostic\(phase: 'startup' \| 'stt_save_failed'\): void/);
+  // A single emitter that the startup site reuses.
+  assert.match(source, /public emitStorageStatusDiagnostic\(phase: 'startup'\): void/);
   // It must go through the shared TelemetryService under the typed event name.
   assert.match(source, /telemetryService\.record\('credential_storage_status', properties\)/);
 
@@ -166,15 +123,6 @@ test('CredentialsManager emits a privacy-safe storage-status diagnostic at start
   const emitBlock = source.slice(emitStart, emitEnd);
   assert.doesNotMatch(emitBlock, /this\.credentials/);
   assert.doesNotMatch(emitBlock, /ApiKey|apiKey|encryptString|decryptString/);
-});
-
-test('STT save-failure path emits the storage-status diagnostic for correlation', () => {
-  const source = read('electron/ipcHandlers.ts');
-  const guardStart = source.indexOf('const sttKeyPersistenceWarning');
-  const guardBlock = source.slice(guardStart, guardStart + 700);
-  // The failure branch (after the persistence check) must emit the diagnostic
-  // so the failure can be correlated with the environment.
-  assert.match(guardBlock, /emitStorageStatusDiagnostic\('stt_save_failed'\)/);
 });
 
 test('SettingsManager does not log full settings JSON', () => {

@@ -141,6 +141,10 @@ export class LocalWhisperSTT extends EventEmitter {
     private lastEmittedText = '';
     private streamingTaskInFlight = false;
     private streamingTaskId: string | null = null;
+    // Final Answer recording waits for the worker result so an inference error
+    // cannot race the renderer's empty-transcript check.
+    private pendingFinalCount = 0;
+    private finalizationWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
     constructor(modelId: string) {
         super();
@@ -323,10 +327,27 @@ export class LocalWhisperSTT extends EventEmitter {
         }, LocalWhisperSTT.GAP_FLUSH_MS);
     }
 
-    finalize(): void {
+    async finalize(): Promise<void> {
         if (!this.isActive || !this.vad) return;
         const segs = this.vad.flush();
         segs.forEach(s => this.dispatchFinal(s.samples));
+        if (this.pendingFinalCount === 0) return;
+        await new Promise<void>((resolve, reject) => {
+            this.finalizationWaiters.push({ resolve, reject });
+        });
+    }
+
+    private completeFinalTask(error?: Error): void {
+        this.pendingFinalCount = Math.max(0, this.pendingFinalCount - 1);
+        if (this.pendingFinalCount !== 0) return;
+        const waiters = this.finalizationWaiters.splice(0);
+        waiters.forEach(({ resolve, reject }) => error ? reject(error) : resolve());
+    }
+
+    private rejectFinalizationWaiters(error: Error): void {
+        this.pendingFinalCount = 0;
+        const waiters = this.finalizationWaiters.splice(0);
+        waiters.forEach(({ reject }) => reject(error));
     }
 
     /* ──────────────── Streaming inference loop ──────────────── */
@@ -573,6 +594,9 @@ export class LocalWhisperSTT extends EventEmitter {
     /* ──────────────── Final segment dispatch ──────────────── */
 
     private dispatchFinal(audio: Float32Array): void {
+        // Count the final before checking worker readiness: queued first-utterance
+        // audio is still part of an awaited Answer finalization.
+        this.pendingFinalCount++;
         // Model startup is asynchronous. During the first utterance the worker
         // may not exist yet; retain the segment while the active session can
         // still consume it instead of silently losing the user's first answer.
@@ -632,6 +656,26 @@ export class LocalWhisperSTT extends EventEmitter {
             this.attachWorkerListeners();
             this.flushPending();
             return;
+        }
+
+        // The preloader may still be loading this model (meeting start races
+        // the background warm). Its in-flight worker already holds the shared
+        // ONNX slot, so the cold path below would block on acquireOnnxSlot
+        // until takeWarmWorker releases it — but takeWarmWorker is never
+        // called again, hanging transcription indefinitely. Wait for the
+        // in-flight load to finish and take the warm worker instead of
+        // double-loading the (large) model.
+        if (modelPreloader.waitForWarm) {
+            const waited = await modelPreloader.waitForWarm(this.modelId);
+            if (waited) {
+                console.log(`[LocalWhisperSTT] Picked up in-flight preloaded worker for ${this.modelId}`);
+                this.worker = waited;
+                this.workerReady = true;
+                this.slotRelease = (waited as any).__slotRelease ?? null;
+                this.attachWorkerListeners();
+                this.flushPending();
+                return;
+            }
         }
 
         // Cold path. Acquire the shared ONNX slot at HIGH priority — Whisper
@@ -695,6 +739,7 @@ export class LocalWhisperSTT extends EventEmitter {
                 // the segment). Next write() that opens a fresh VAD segment will
                 // re-stamp via the segment-id check.
                 this.segmentOpenedAt = 0;
+                this.completeFinalTask();
                 if (this.isDrainingFinals) {
                     this.drainingFinalsInFlight = Math.max(0, this.drainingFinalsInFlight - 1);
                     if (this.drainingFinalsInFlight === 0 && this.worker) {
@@ -741,7 +786,7 @@ export class LocalWhisperSTT extends EventEmitter {
                         }
                     }
 
-                    this.emit('error', new Error(
+                    const error = new Error(
                         isOnnxSymbolError
                             ? 'Local Whisper is not supported on macOS 12 (Monterey) or earlier. Please upgrade to macOS 13 Ventura or later, or use a cloud STT provider.'
                             // The old copy said "model not found" for this case, which was
@@ -751,7 +796,18 @@ export class LocalWhisperSTT extends EventEmitter {
                             : purged
                                 ? 'The local model files were incomplete and have been removed. Please reinstall the model in Settings → Audio.'
                                 : 'Local Whisper model not found. Please download a model in Settings → Audio.'
-                    ));
+                    );
+                    this.rejectFinalizationWaiters(error);
+                    this.emit('error', error);
+                } else {
+                    // Inference failures must remain distinct from a valid empty
+                    // transcript. The renderer uses this event to avoid showing
+                    // "No speech detected" for ONNX/model compatibility errors.
+                    const error = new Error(msg.message);
+                    if (msg.taskId?.startsWith('t')) {
+                        this.completeFinalTask(error);
+                    }
+                    this.emit('error', error);
                 }
             }
         });
@@ -761,6 +817,7 @@ export class LocalWhisperSTT extends EventEmitter {
             // permanently pin streamingTaskInFlight=true (which would freeze
             // the loop — symptom: transcription stops after 3-4 questions).
             this.clearStreamingWatchdog();
+            this.rejectFinalizationWaiters(err);
             this.streamingTaskInFlight = false;
             this.streamingTaskId = null;
             // Free the shared ONNX gate slot — Whisper's session is gone.
@@ -801,11 +858,16 @@ export class LocalWhisperSTT extends EventEmitter {
             this.streamingTaskInFlight = false;
             this.streamingTaskId = null;
             this.workerReady = false;
-            if (hadInFlight) {
-                this.emit('error', new Error(
-                    `Local Whisper worker exited unexpectedly (code=${code}) — transcription stream has been unblocked.`
-                ));
-            }
+            // Non-zero exits are always a failure, even when no transcribe was
+            // in flight. The most common case is the model load itself crashing
+            // in the worker during spawn — before this change that crash left
+            // stt-status stuck in 'awaiting-audio' forever (silent no-input),
+            // which is indistinguishable from a genuinely silent capture.
+            this.emit('error', new Error(
+                hadInFlight
+                    ? `Local Whisper worker exited unexpectedly (code=${code}) — transcription stream has been unblocked.`
+                    : `Local Whisper worker exited during load (code=${code}). Check Settings → Audio and reinstall or update the selected model.`
+            ));
         });
     }
 

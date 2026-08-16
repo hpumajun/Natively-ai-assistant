@@ -101,12 +101,6 @@ interface ElectronAPI {
     provider: 'gemini' | 'groq' | 'openai' | 'claude',
     apiKey?: string,
   ) => Promise<{ success: boolean; error?: string }>;
-  selectServiceAccount: () => Promise<{
-    success: boolean;
-    path?: string;
-    cancelled?: boolean;
-    error?: string;
-  }>;
 
   // API Key Management
   setGeminiApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
@@ -194,17 +188,7 @@ interface ElectronAPI {
     disabledProviders?: string[];
     cloudEnabledModels?: Record<string, string[]>;
     hasNativelyKey: boolean;
-    googleServiceAccountPath: string | null;
     sttProvider: string;
-    hasSttGroqKey: boolean;
-    hasSttOpenaiKey: boolean;
-    hasDeepgramKey: boolean;
-    hasElevenLabsKey: boolean;
-    hasAzureKey: boolean;
-    azureRegion: string;
-    hasIbmWatsonKey: boolean;
-    ibmWatsonRegion: string;
-    hasSonioxKey: boolean;
   }>;
   // Free Trial
   startTrial: () => Promise<{
@@ -248,21 +232,8 @@ interface ElectronAPI {
   onTrialEnded: (cb: (data: { choice: string }) => void) => () => void;
   onModesActiveCleared: (cb: () => void) => () => void;
 
-  // STT Provider Management
-  setSttProvider: (
-    provider:
-      | 'none'
-      | 'google'
-      | 'groq'
-      | 'openai'
-      | 'deepgram'
-      | 'elevenlabs'
-      | 'azure'
-      | 'ibmwatson'
-      | 'soniox'
-      | 'natively'
-      | 'local-whisper',
-  ) => Promise<{ success: boolean; error?: string }>;
+  // STT Provider Management — cloud STT providers were removed; STT is fixed
+  // to the local Whisper provider, so only the local-whisper surface remains.
   localWhisperGetModels: () => Promise<{ models: any[]; activeModelId: string }>;
   localWhisperGetRecoveryNotice: () => Promise<{
     recovered: true;
@@ -316,22 +287,6 @@ interface ElectronAPI {
     recommendedModel: string;
   }>;
   getSttProvider: () => Promise<string>;
-  setGroqSttApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setOpenAiSttApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setOpenAiSttBaseUrl: (url: string) => Promise<{ success: boolean; error?: string }>;
-  setDeepgramApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setElevenLabsApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setAzureApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setAzureRegion: (region: string) => Promise<{ success: boolean; error?: string }>;
-  setIbmWatsonApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setGroqSttModel: (model: string) => Promise<{ success: boolean; error?: string }>;
-  setSonioxApiKey: (apiKey: string) => Promise<{ success: boolean; error?: string }>;
-  setIbmWatsonRegion: (region: string) => Promise<{ success: boolean; error?: string }>;
-  testSttConnection: (
-    provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox',
-    apiKey: string,
-    region?: string,
-  ) => Promise<{ success: boolean; error?: string }>;
 
   // STT Config Events
   onSttConfigChanged: (
@@ -1452,8 +1407,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('switch-to-gemini', apiKey, modelId),
   testLlmConnection: (provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'deepseek', apiKey: string) =>
     ipcRenderer.invoke('test-llm-connection', provider, apiKey),
-  selectServiceAccount: () => ipcRenderer.invoke('select-service-account'),
-
   // API Key Management
   setGeminiApiKey: (apiKey: string) => ipcRenderer.invoke('set-gemini-api-key', apiKey),
   setGroqApiKey: (apiKey: string) => ipcRenderer.invoke('set-groq-api-key', apiKey),
@@ -1506,38 +1459,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('trial-ended', sub);
   },
 
-  // STT Provider Management
-  setSttProvider: (
-    provider:
-      | 'none'
-      | 'google'
-      | 'groq'
-      | 'openai'
-      | 'deepgram'
-      | 'elevenlabs'
-      | 'azure'
-      | 'ibmwatson'
-      | 'soniox'
-      | 'natively'
-      | 'local-whisper',
-  ) => ipcRenderer.invoke('set-stt-provider', provider),
+  // STT Provider Management — cloud STT providers were removed; STT is fixed
+  // to the local Whisper provider, so only the local-whisper surface remains.
   getSttProvider: () => ipcRenderer.invoke('get-stt-provider'),
-  setGroqSttApiKey: (apiKey: string) => ipcRenderer.invoke('set-groq-stt-api-key', apiKey),
-  setOpenAiSttApiKey: (apiKey: string) => ipcRenderer.invoke('set-openai-stt-api-key', apiKey),
-  setOpenAiSttBaseUrl: (url: string) => ipcRenderer.invoke('set-openai-stt-base-url', url),
-  setDeepgramApiKey: (apiKey: string) => ipcRenderer.invoke('set-deepgram-api-key', apiKey),
-  setElevenLabsApiKey: (apiKey: string) => ipcRenderer.invoke('set-elevenlabs-api-key', apiKey),
-  setAzureApiKey: (apiKey: string) => ipcRenderer.invoke('set-azure-api-key', apiKey),
-  setAzureRegion: (region: string) => ipcRenderer.invoke('set-azure-region', region),
-  setIbmWatsonApiKey: (apiKey: string) => ipcRenderer.invoke('set-ibmwatson-api-key', apiKey),
-  setGroqSttModel: (model: string) => ipcRenderer.invoke('set-groq-stt-model', model),
-  setSonioxApiKey: (apiKey: string) => ipcRenderer.invoke('set-soniox-api-key', apiKey),
-  setIbmWatsonRegion: (region: string) => ipcRenderer.invoke('set-ibmwatson-region', region),
-  testSttConnection: (
-    provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox',
-    apiKey: string,
-    region?: string,
-  ) => ipcRenderer.invoke('test-stt-connection', provider, apiKey, region),
   localWhisperGetModels: () => ipcRenderer.invoke('local-whisper-get-models'),
   localWhisperGetRecoveryNotice: () => ipcRenderer.invoke('local-whisper-get-recovery-notice'),
   onnxGetRecoveryNotice: (family) => ipcRenderer.invoke('onnx-get-recovery-notice', family),

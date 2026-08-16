@@ -48,13 +48,9 @@ test('LLMHelper logs request and custom provider metadata without prompt or resp
 });
 
 test('STT providers log transcript metadata without transcript text', () => {
+  // LocalWhisperSTT is the only remaining STT provider (cloud STT was removed).
   const files = [
-    'electron/audio/GoogleSTT.ts',
-    'electron/audio/RestSTT.ts',
-    'electron/audio/DeepgramStreamingSTT.ts',
-    'electron/audio/OpenAIStreamingSTT.ts',
-    'electron/audio/NativelyProSTT.ts',
-    'electron/audio/ElevenLabsStreamingSTT.ts',
+    'electron/audio/LocalWhisperSTT.ts',
   ];
 
   for (const file of files) {
