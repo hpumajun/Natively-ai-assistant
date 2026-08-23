@@ -3118,6 +3118,32 @@ export class AppState {
         : sm.get('localWhisperModelMic');
       if (override) modelId = override;
     }
+
+    // English-only checkpoints cannot honor a non-English meeting language.
+    // Per-channel overrides are allowed to differ for English meetings, but
+    // must not silently turn Chinese speech into phonetic English.
+    const englishOnlyModels = new Set([
+      'onnx-community/moonshine-tiny-ONNX',
+      'onnx-community/moonshine-base-ONNX',
+      'distil-whisper/distil-small.en',
+      'distil-whisper/distil-medium.en',
+      'distil-whisper/distil-large-v2',
+      'distil-whisper/distil-large-v3',
+      'Xenova/whisper-tiny.en',
+      'Xenova/whisper-base.en',
+      'Xenova/whisper-small.en',
+      'Xenova/whisper-medium.en',
+    ]);
+    const language = sttLanguage.toLowerCase();
+    const isNonEnglish = language !== 'auto' && !language.startsWith('english')
+      && !['en-us', 'en-gb', 'en-in', 'en-au', 'en-ca'].includes(language);
+    if (isNonEnglish && englishOnlyModels.has(modelId)) {
+      const globalIsMultilingual = !englishOnlyModels.has(globalModel);
+      if (globalIsMultilingual) {
+        console.warn(`[Main] ${speaker} model ${modelId} is English-only for ${sttLanguage}; using multilingual global model ${globalModel}`);
+        modelId = globalModel;
+      }
+    }
     console.log(`[Main] Using LocalWhisperSTT for ${speaker}, model: ${modelId}`);
     const stt: STTProvider = new LocalWhisperSTT(modelId);
     // Channel label disambiguates the two concurrent instances in latency logs.
@@ -5413,10 +5439,23 @@ export class AppState {
   }
 
   public async finalizeMicSTT(): Promise<void> {
-    // We only want to finalize the user microphone, because the context is Manual Answer
+    // We only want to finalize the user microphone, because the context is Manual Answer.
+    // A model that is still loading must not make the Answer button wait forever.
     if (this.googleSTT_User?.finalize) {
       console.log('[Main] Finalizing STT');
-      await this.googleSTT_User.finalize();
+      const finalize = this.googleSTT_User.finalize();
+      let timeout: NodeJS.Timeout | null = null;
+      const timeoutPromise = new Promise<void>((resolve) => {
+        timeout = setTimeout(() => {
+          console.warn('[Main] Mic STT finalization timed out; continuing with available transcript.');
+          resolve();
+        }, 5000);
+      });
+      try {
+        await Promise.race([finalize, timeoutPromise]);
+      } finally {
+        if (timeout) clearTimeout(timeout);
+      }
     }
   }
 
