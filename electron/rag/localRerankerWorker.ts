@@ -18,7 +18,9 @@
 
 import { parentPort } from 'worker_threads';
 import { getBoundedOnnxSessionOptions } from '../utils/onnxThreadConfig';
+import { installConsoleTimestamps } from '../utils/consoleTimestamp';
 
+installConsoleTimestamps();
 if (!parentPort) throw new Error('localRerankerWorker must be run as a Worker thread');
 
 let model: any = null;

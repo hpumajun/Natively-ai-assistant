@@ -15,7 +15,10 @@
  * natively as a true dynamic ESM import at runtime.
  */
 import { parentPort } from 'worker_threads';
+import { installConsoleTimestamps } from '../../utils/consoleTimestamp';
 import { WhisperProgressAggregator } from './whisperProgressAggregator';
+
+installConsoleTimestamps();
 import { installCachePositionAdapter } from './cachePositionAdapter';
 import { getBoundedOnnxSessionOptions } from '../../utils/onnxThreadConfig';
 
@@ -23,18 +26,34 @@ const LANG_MAP: Record<string, string | null> = {
   'auto': null,
   'en-US': 'english',
   'en-GB': 'english',
+  'english-us': 'english',
+  'english-uk': 'english',
+  'english-in': 'english',
+  'english-au': 'english',
+  'english-ca': 'english',
   'fr-FR': 'french',
+  'french': 'french',
   'de-DE': 'german',
+  'german': 'german',
   'es-ES': 'spanish',
+  'spanish': 'spanish',
   'ja-JP': 'japanese',
+  'japanese': 'japanese',
   'ko-KR': 'korean',
+  'korean': 'korean',
   'zh-CN': 'chinese',
   'zh-TW': 'chinese',
+  'chinese': 'chinese',
   'pt-BR': 'portuguese',
+  'portuguese': 'portuguese',
   'it-IT': 'italian',
+  'italian': 'italian',
   'ru-RU': 'russian',
+  'russian': 'russian',
   'ar': 'arabic',
+  'arabic': 'arabic',
   'hi-IN': 'hindi',
+  'hindi': 'hindi',
 };
 
 let pipe: any = null;

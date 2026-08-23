@@ -1,7 +1,9 @@
 import { parentPort } from 'worker_threads';
 import { getBoundedOnnxSessionOptions } from '../utils/onnxThreadConfig';
 import { classifyWorkerFailure } from '../utils/workerStatus';
+import { installConsoleTimestamps } from '../utils/consoleTimestamp';
 
+installConsoleTimestamps();
 if (!parentPort) throw new Error('intentClassifierWorker must be run as a Worker thread');
 
 let pipe: any = null;

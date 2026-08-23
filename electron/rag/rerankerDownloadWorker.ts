@@ -17,7 +17,9 @@
 // inference protocol — this one is download-only.
 
 import { parentPort } from 'worker_threads';
+import { installConsoleTimestamps } from '../utils/consoleTimestamp';
 
+installConsoleTimestamps();
 if (!parentPort) throw new Error('rerankerDownloadWorker must be run as a Worker thread');
 
 let initStarted = false;

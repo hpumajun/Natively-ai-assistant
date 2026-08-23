@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { SkillUploadPayload } from './services/skills/SkillValidator';
+import { installConsoleTimestamps } from './utils/consoleTimestamp';
+
+installConsoleTimestamps();
 
 /**
  * Metadata the companion extension sends with a captured page (drives the

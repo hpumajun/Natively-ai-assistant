@@ -1,3 +1,9 @@
+import { installConsoleTimestamps } from './utils/consoleTimestamp';
+
+// Install before the architecture check so even the earliest boot messages
+// carry a timestamp.
+installConsoleTimestamps();
+
 /**
  * NATIVE-ARCH BOOT GATE — module-load-time arch verification.
  *
