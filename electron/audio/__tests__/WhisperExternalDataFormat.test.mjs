@@ -62,6 +62,7 @@ const MOONSHINE = 'onnx-community/moonshine-tiny-ONNX';
 // require the companion — but transformers still reads the model's own config
 // at download time. medium.en puts the split on the DECODER instead.
 const DISTIL = 'distil-whisper/distil-large-v3';
+const DISTIL_MEDIUM = 'distil-whisper/distil-medium.en';
 const MEDIUM_EN = 'Xenova/whisper-medium.en';
 
 // Stage the onnx/ directory for a model with an explicit set of files. Each
@@ -84,6 +85,9 @@ test('catalog records external-data layout for every split checkpoint, none for 
   assert.deepEqual(getModelExternalDataFormat(DISTIL), { 'encoder_model.onnx': true });
   // medium.en: split on the DECODER, not the encoder.
   assert.deepEqual(getModelExternalDataFormat(MEDIUM_EN), { 'decoder_model_merged.onnx': true });
+  // Distil Medium's fp32 encoder is self-contained. Marking it external makes
+  // transformers request a nonexistent encoder_model.onnx_data file.
+  assert.equal(getModelExternalDataFormat(DISTIL_MEDIUM), undefined);
   // No split → no entry.
   assert.equal(getModelExternalDataFormat(MOONSHINE), undefined);
   assert.equal(getModelExternalDataFormat('does/not-exist'), undefined);
